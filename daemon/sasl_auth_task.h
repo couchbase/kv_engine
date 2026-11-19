@@ -62,6 +62,12 @@ public:
 
     void logIfSlowResponse() const;
 
+    /**
+     * Only PLAIN authentication is subject to the per user limit of
+     * requests in flight.
+     */
+    [[nodiscard]] std::string getInflightLimitUsername() const override;
+
     std::string getUsername() const;
 
     nlohmann::json getPeer() const;

@@ -875,6 +875,166 @@ TEST_P(ExternalAuthTest, StatsWhenLimitReached) {
 }
 
 /**
+ * A single user may only occupy a limited number of the slots for
+ * requests in flight, and requests held back for the user don't block
+ * the requests for other users
+ */
+TEST_P(ExternalAuthTest, LimitRequestsPerUser) {
+    // The limit of requests in flight per user (maxPendingRequestsPerUser)
+    constexpr size_t limit = 10;
+    auto admin = getConnection().clone();
+    admin->authenticate("@admin");
+    auto& adminConnection = *admin;
+    const auto sent =
+            getStat<size_t>(adminConnection, "", "auth_external_sent");
+    const auto deferred = getStat<size_t>(
+            adminConnection, "", "auth_external_fairness_deferred");
+
+    // Use unique passwords so that no requests are deduplicated
+    std::vector<std::unique_ptr<MemcachedConnection>> connections;
+    for (size_t ii = 0; ii < limit + 1; ++ii) {
+        std::string challenge;
+        challenge.push_back('\0');
+        challenge.append("osbourne");
+        challenge.push_back('\0');
+        challenge.append(fmt::format("password-{}", ii));
+        connections.emplace_back(getConnection().clone());
+        connections.back()->sendCommand(
+                BinprotSaslAuthCommand{"PLAIN", challenge});
+    }
+
+    waitForStatToBe(adminConnection,
+                    "",
+                    "auth_external_fairness_deferred",
+                    deferred + 1);
+    waitForStatToBe(adminConnection, "", "auth_external_sent", sent + limit);
+    waitForStatToBe(adminConnection, "", "auth_external_queued", size_t{1});
+
+    // Requests for other users are still sent
+    auto other = getConnection().clone();
+    other->sendCommand(
+            BinprotSaslAuthCommand{"PLAIN", {"\0satchel\0password", 17}});
+    waitForStatToBe(
+            adminConnection, "", "auth_external_sent", sent + limit + 1);
+    waitForStatToBe(adminConnection, "", "auth_external_queued", size_t{1});
+
+    // Once a response is received the request held back is sent
+    for (size_t ii = 0; ii < limit + 2; ++ii) {
+        stepAuthProvider();
+    }
+    for (auto& connection : connections) {
+        BinprotResponse response;
+        connection->recvResponse(response);
+        EXPECT_EQ(cb::mcbp::Status::AuthError, response.getStatus());
+    }
+    BinprotResponse response;
+    other->recvResponse(response);
+    EXPECT_EQ(cb::mcbp::Status::AuthError, response.getStatus());
+
+    waitForStatToBe(adminConnection, "", "auth_external_pending", size_t{0});
+    EXPECT_EQ(0, getStat<size_t>(adminConnection, "", "auth_external_queued"));
+    EXPECT_EQ(sent + limit + 2,
+              getStat<size_t>(adminConnection, "", "auth_external_sent"));
+}
+
+/**
+ * Send a PLAIN authentication for osbourne with a unique password (so
+ * that it isn't deduplicated) on a new connection
+ */
+static std::unique_ptr<MemcachedConnection> sendUniqueOsbourneLogin(
+        MemcachedConnection& connection, size_t id) {
+    std::string challenge;
+    challenge.push_back('\0');
+    challenge.append("osbourne");
+    challenge.push_back('\0');
+    challenge.append(fmt::format("password-{}", id));
+    auto ret = connection.clone();
+    ret->sendCommand(BinprotSaslAuthCommand{"PLAIN", challenge});
+    return ret;
+}
+
+/**
+ * A request held back for a user at the limit times out based on the
+ * time it was queued, even if the requests in flight don't time out
+ */
+TEST_P(ExternalAuthTest, DeferredRequestTimesOut) {
+    // The limit of requests in flight per user (maxPendingRequestsPerUser)
+    constexpr size_t limit = 10;
+    auto admin = getConnection().clone();
+    admin->authenticate("@admin");
+    auto& adminConnection = *admin;
+    const auto sent =
+            getStat<size_t>(adminConnection, "", "auth_external_sent");
+    const auto deferred = getStat<size_t>(
+            adminConnection, "", "auth_external_fairness_deferred");
+
+    std::vector<std::unique_ptr<MemcachedConnection>> connections;
+    for (size_t ii = 0; ii < limit; ++ii) {
+        connections.emplace_back(sendUniqueOsbourneLogin(getConnection(), ii));
+    }
+    waitForStatToBe(adminConnection, "", "auth_external_sent", sent + limit);
+
+    // The requests in flight keep the timeout they were sent with
+    memcached_cfg["external_auth_request_timeout"] = "500 ms";
+    reconfigure();
+
+    auto held = sendUniqueOsbourneLogin(getConnection(), limit);
+    waitForStatToBe(adminConnection,
+                    "",
+                    "auth_external_fairness_deferred",
+                    deferred + 1);
+    BinprotResponse response;
+    held->recvResponse(response);
+    EXPECT_FALSE(response.isSuccess()) << response.getStatus();
+    EXPECT_EQ(sent + limit,
+              getStat<size_t>(adminConnection, "", "auth_external_sent"));
+    EXPECT_EQ(0, getStat<size_t>(adminConnection, "", "auth_external_queued"));
+
+    memcached_cfg["external_auth_request_timeout"] = "30 s";
+    reconfigure();
+
+    for (size_t ii = 0; ii < limit; ++ii) {
+        stepAuthProvider();
+    }
+    for (auto& connection : connections) {
+        connection->recvResponse(response);
+        EXPECT_EQ(cb::mcbp::Status::AuthError, response.getStatus());
+    }
+}
+
+/**
+ * Requests held back for a user at the limit fail if the provider goes
+ * away, even if there are more of them than requests in flight
+ */
+TEST_P(ExternalAuthTest, DeferredRequestsProviderGone) {
+    // The limit of requests in flight per user (maxPendingRequestsPerUser)
+    constexpr size_t limit = 10;
+    constexpr size_t held = 15;
+    auto admin = getConnection().clone();
+    admin->authenticate("@admin");
+    auto& adminConnection = *admin;
+    const auto deferred = getStat<size_t>(
+            adminConnection, "", "auth_external_fairness_deferred");
+
+    std::vector<std::unique_ptr<MemcachedConnection>> connections;
+    for (size_t ii = 0; ii < limit + held; ++ii) {
+        connections.emplace_back(sendUniqueOsbourneLogin(getConnection(), ii));
+    }
+    waitForStatToBe(adminConnection,
+                    "",
+                    "auth_external_fairness_deferred",
+                    deferred + held);
+
+    provider.reset();
+    for (auto& connection : connections) {
+        BinprotResponse response;
+        connection->recvResponse(response);
+        EXPECT_FALSE(response.isSuccess()) << response.getStatus();
+    }
+    waitForStatToBe(adminConnection, "", "auth_external_queued", size_t{0});
+}
+
+/**
  * A request identical to a request in flight is attached to it even if it
  * is queued behind requests waiting for a free slot (once the limit of
  * requests in flight is reached), instead of waiting for a slot of its own
@@ -951,5 +1111,88 @@ TEST_P(ExternalAuthTest, DeduplicateQueuedRequestsWhenLimitReached) {
     waitForStatToBe(adminConnection, "", "auth_external_pending", size_t{0});
     EXPECT_EQ(0, getStat<size_t>(adminConnection, "", "auth_external_queued"));
     EXPECT_EQ(sent + limit + 1,
+              getStat<size_t>(adminConnection, "", "auth_external_sent"));
+}
+
+/**
+ * Requests held back for a user at the limit which are identical to the
+ * request released by a response are released along with it (and attached
+ * to it once it is sent), so that they don't use up the slots released by
+ * later responses while the other requests for the user stay held back
+ */
+TEST_P(ExternalAuthTest, DeduplicateDeferredRequests) {
+    // The limit of requests in flight per user (maxPendingRequestsPerUser)
+    constexpr size_t limit = 10;
+    constexpr size_t numDuplicates = 3;
+    auto admin = getConnection().clone();
+    admin->authenticate("@admin");
+    auto& adminConnection = *admin;
+    const auto sent =
+            getStat<size_t>(adminConnection, "", "auth_external_sent");
+    const auto deferred = getStat<size_t>(
+            adminConnection, "", "auth_external_fairness_deferred");
+    const auto deduplicated =
+            getStat<size_t>(adminConnection, "", "auth_external_deduplicated");
+
+    // Fill all of the slots for osbourne
+    std::vector<std::unique_ptr<MemcachedConnection>> connections;
+    for (size_t ii = 0; ii < limit; ++ii) {
+        connections.emplace_back(sendUniqueOsbourneLogin(getConnection(), ii));
+    }
+    waitForStatToBe(adminConnection, "", "auth_external_sent", sent + limit);
+
+    // Hold back identical requests, followed by a unique request
+    std::vector<std::unique_ptr<MemcachedConnection>> duplicates;
+    for (size_t ii = 0; ii < numDuplicates; ++ii) {
+        duplicates.emplace_back(getConnection().clone());
+        duplicates.back()->sendCommand(
+                BinprotSaslAuthCommand{"PLAIN", {"\0osbourne\0password", 18}});
+    }
+    waitForStatToBe(adminConnection,
+                    "",
+                    "auth_external_fairness_deferred",
+                    deferred + numDuplicates);
+    auto unique = sendUniqueOsbourneLogin(getConnection(), limit);
+    waitForStatToBe(adminConnection,
+                    "",
+                    "auth_external_fairness_deferred",
+                    deferred + numDuplicates + 1);
+    EXPECT_EQ(numDuplicates + 1,
+              getStat<size_t>(adminConnection, "", "auth_external_queued"));
+
+    // The first response releases all of the identical requests. One of
+    // them is sent, and the others are attached to it
+    stepAuthProvider();
+    waitForStatToBe(
+            adminConnection, "", "auth_external_sent", sent + limit + 1);
+    waitForStatToBe(adminConnection,
+                    "",
+                    "auth_external_deduplicated",
+                    deduplicated + numDuplicates - 1);
+    EXPECT_EQ(1, getStat<size_t>(adminConnection, "", "auth_external_queued"));
+
+    // So that the next response releases the unique request
+    stepAuthProvider();
+    waitForStatToBe(
+            adminConnection, "", "auth_external_sent", sent + limit + 2);
+    waitForStatToBe(adminConnection, "", "auth_external_queued", size_t{0});
+
+    for (size_t ii = 2; ii < limit + 2; ++ii) {
+        stepAuthProvider();
+    }
+    BinprotResponse response;
+    for (auto& connection : connections) {
+        connection->recvResponse(response);
+        EXPECT_EQ(cb::mcbp::Status::AuthError, response.getStatus());
+    }
+    for (auto& connection : duplicates) {
+        connection->recvResponse(response);
+        EXPECT_TRUE(response.isSuccess()) << response.getStatus();
+    }
+    unique->recvResponse(response);
+    EXPECT_EQ(cb::mcbp::Status::AuthError, response.getStatus());
+
+    waitForStatToBe(adminConnection, "", "auth_external_pending", size_t{0});
+    EXPECT_EQ(sent + limit + 2,
               getStat<size_t>(adminConnection, "", "auth_external_sent"));
 }

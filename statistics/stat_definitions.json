@@ -3111,6 +3111,13 @@
         "added": "8.6.0"
     },
     {
+        "key": "auth_external_fairness_deferred",
+        "description": "The number of requests to the external authentication provider held back as the user had reached the limit of requests in flight per user",
+        "unit": "none",
+        "type": "counter",
+        "added": "8.6.0"
+    },
+    {
         "key": "auth_external_limit_reached",
         "description": "The number of requests to the external authentication provider which had to wait as the limit of requests in flight was reached",
         "long_description": "Requests received while the limit of requests in flight to the external authentication provider is reached are queued until a slot becomes available. A non-zero rate indicates that the external authentication provider is not keeping up with the authentication requests, which delays (and may starve) authentication of external users.",

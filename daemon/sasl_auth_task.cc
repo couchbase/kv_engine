@@ -38,6 +38,13 @@ std::string SaslAuthTask::getUsername() const {
     return serverContext.getUsername();
 }
 
+std::string SaslAuthTask::getInflightLimitUsername() const {
+    if (mechanism != "PLAIN") {
+        return {};
+    }
+    return getUsername();
+}
+
 nlohmann::json SaslAuthTask::getPeer() const {
     return cookie.getConnection().getPeername();
 }

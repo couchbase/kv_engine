@@ -54,6 +54,29 @@ public:
         return {};
     }
 
+    /**
+     * Get the name of the user to apply the limit of requests in flight
+     * to the external service per user to.
+     *
+     * @return the username, or an empty string if the request isn't
+     *         subject to the per user limit
+     */
+    [[nodiscard]] virtual std::string getInflightLimitUsername() const {
+        return {};
+    }
+
+    /**
+     * Record the time the request was queued for the external service
+     * (used to time out requests which are held back before being sent)
+     */
+    void recordEnqueueTime() {
+        enqueueTime = steady_clock::now();
+    }
+
+    [[nodiscard]] time_point getEnqueueTime() const {
+        return enqueueTime;
+    }
+
     void recordStartTime() {
         Expects(startTime.time_since_epoch().count() == 0);
         startTime = steady_clock::now();
@@ -64,5 +87,6 @@ public:
     }
 
 protected:
+    time_point enqueueTime{};
     time_point startTime{};
 };

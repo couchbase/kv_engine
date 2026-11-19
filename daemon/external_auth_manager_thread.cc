@@ -50,6 +50,7 @@ void ExternalAuthManagerThread::remove(Connection& connection) {
 
 void ExternalAuthManagerThread::enqueueRequest(AuthnAuthzServiceTask& request) {
     std::lock_guard<std::mutex> guard(mutex);
+    request.recordEnqueueTime();
     incomingRequests.push(&request);
     updateQueueStats();
     condition_variable.notify_all();
@@ -104,11 +105,10 @@ void ExternalAuthManagerThread::run() {
             const auto nextPushSleepTime = activeUsersPushInterval.load() -
                                            (now - activeUsersLastSent);
 
-            if (!pendingRequests.empty()) {
-                auto nextTimeout = pendingRequests.begin()->first;
-
+            if (auto nextTimeout = getNextTimeout()) {
                 // Sleep until the next time dependent task is required to run
-                auto sleepTime = std::min(nextPushSleepTime, nextTimeout - now);
+                auto sleepTime =
+                        std::min(nextPushSleepTime, *nextTimeout - now);
                 condition_variable.wait_for(lock, sleepTime);
             } else {
                 // Sleep until we need to push the next active users list, as
@@ -133,7 +133,7 @@ void ExternalAuthManagerThread::run() {
             processResponseQueue();
         }
 
-        if (!requestMap.empty()) {
+        if (!requestMap.empty() || numDeferredRequests != 0) {
             handleTimeoutRequest();
         }
 
@@ -180,7 +180,16 @@ void ExternalAuthManagerThread::pushActiveUsers() {
 
 void ExternalAuthManagerThread::processRequestQueue() {
     if (authprovider.empty()) {
-        // we don't have a provider, we need to cancel the request!
+        // we don't have a provider, we need to cancel the request (including
+        // the ones held back as the user reached the limit of requests in
+        // flight, as they won't be released by a response)
+        for (auto& [username, deferred] : deferredRequests) {
+            for (auto* request : deferred) {
+                incomingRequests.push(request);
+            }
+        }
+        deferredRequests.clear();
+        numDeferredRequests = 0;
         while (!incomingRequests.empty()) {
             const std::string msg =
                     R"({"error":{"context":"External auth service is down"}})";
@@ -199,6 +208,22 @@ void ExternalAuthManagerThread::processRequestQueue() {
         if (attachToInflightRequest(*currentRequest, key)) {
             popIncomingRequest();
             continue;
+        }
+
+        auto username = currentRequest->getInflightLimitUsername();
+        if (!username.empty()) {
+            auto found = pendingRequestsPerUser.find(username);
+            if (found != pendingRequestsPerUser.end() &&
+                found->second >= maxPendingRequestsPerUser) {
+                // The user already has its share of the requests in
+                // flight. Hold the request back so that it doesn't block
+                // the requests for other users
+                deferredRequests[username].push_back(currentRequest);
+                ++numDeferredRequests;
+                ++totalAuthRequestFairnessDeferred;
+                popIncomingRequest();
+                continue;
+            }
         }
 
         if (requestMap.size() >= maxPendingRequests) {
@@ -322,10 +347,14 @@ void ExternalAuthManagerThread::processRequestQueue() {
         if (!key.empty()) {
             inflightRequests[key] = next;
         }
+        if (!username.empty()) {
+            ++pendingRequestsPerUser[username];
+        }
         auto& entry = requestMap[next];
         entry.provider = provider;
         entry.task = currentRequest;
         entry.key = std::move(key);
+        entry.username = std::move(username);
         auto timeout = currentRequest->getStartTime() +
                        getExternalAuthRequestTimeout();
         pendingRequests.emplace(timeout, next++);
@@ -404,6 +433,7 @@ void ExternalAuthManagerThread::processResponseQueue() {
             auto* task = iter->second.task;
             auto followers = std::move(iter->second.followers);
             removeDeduplicationKey(iter->second);
+            releaseUserSlot(iter->second.username);
             auto responseTime =
                     std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() -
@@ -439,8 +469,28 @@ void ExternalAuthManagerThread::processResponseQueue() {
     }
 }
 
+std::optional<std::chrono::steady_clock::time_point>
+ExternalAuthManagerThread::getNextTimeout() const {
+    std::optional<std::chrono::steady_clock::time_point> ret;
+    if (!pendingRequests.empty()) {
+        ret = pendingRequests.begin()->first;
+    }
+    const auto timeout = getExternalAuthRequestTimeout();
+    for (const auto& [username, deferred] : deferredRequests) {
+        for (const auto* request : deferred) {
+            const auto deadline = request->getEnqueueTime() + timeout;
+            if (!ret || deadline < *ret) {
+                ret = deadline;
+            }
+        }
+    }
+    return ret;
+}
+
 void ExternalAuthManagerThread::handleTimeoutRequest() {
     const auto now = std::chrono::steady_clock::now();
+    const std::string msg =
+            R"({"error":{"context":"No response from external auth service"}})";
     for (auto iter = pendingRequests.begin(); iter != pendingRequests.end();) {
         if (iter->first <= now) {
             // Time out response if we have not received a response after
@@ -452,8 +502,6 @@ void ExternalAuthManagerThread::handleTimeoutRequest() {
                     "not respond in",
                     {"external_auth_request_timeout",
                      getExternalAuthRequestTimeout()});
-            const std::string msg =
-                    R"({"error":{"context":"No response from external auth service"}})";
             incommingResponse.emplace_back(
                     std::make_unique<AuthResponse>(iter->second, msg));
             auto request = requestMap.find(iter->second);
@@ -464,6 +512,43 @@ void ExternalAuthManagerThread::handleTimeoutRequest() {
         } else {
             break;
         }
+    }
+
+    // Requests held back as the user reached the limit of requests in
+    // flight keep the deadline from when they were queued
+    std::vector<AuthnAuthzServiceTask*> expired;
+    const auto timeout = getExternalAuthRequestTimeout();
+    for (auto iter = deferredRequests.begin();
+         iter != deferredRequests.end();) {
+        std::erase_if(iter->second, [&](auto* request) {
+            if (request->getEnqueueTime() + timeout <= now) {
+                // Never sent; record the start time so that the response
+                // isn't reported as a slow response
+                request->recordStartTime();
+                expired.push_back(request);
+                return true;
+            }
+            return false;
+        });
+        if (iter->second.empty()) {
+            iter = deferredRequests.erase(iter);
+        } else {
+            ++iter;
+        }
+    }
+
+    if (!expired.empty()) {
+        LOG_WARNING_CTX(
+                "Request timed out while waiting for other requests for the "
+                "same user to complete",
+                {"count", expired.size()},
+                {"external_auth_request_timeout", timeout});
+        numDeferredRequests -= expired.size();
+        mutex.unlock();
+        for (auto* request : expired) {
+            request->externalResponse(cb::mcbp::Status::Etmpfail, msg);
+        }
+        mutex.lock();
     }
 }
 
@@ -516,6 +601,8 @@ void ExternalAuthManagerThread::addStats(const StatCollector& collector) const {
     collector.addStat(Key::auth_external_received, totalAuthRequestReceived);
     collector.addStat(Key::auth_external_deduplicated,
                       totalAuthRequestDeduplicated);
+    collector.addStat(Key::auth_external_fairness_deferred,
+                      totalAuthRequestFairnessDeferred);
     collector.addStat(Key::auth_external_limit_reached,
                       totalAuthRequestLimitReached);
     collector.addStat(Key::auth_external_pending, numPendingRequests);
@@ -530,9 +617,49 @@ void ExternalAuthManagerThread::removeDeduplicationKey(
     }
 }
 
+void ExternalAuthManagerThread::releaseUserSlot(const std::string& username) {
+    if (username.empty()) {
+        return;
+    }
+    auto pending = pendingRequestsPerUser.find(username);
+    if (pending != pendingRequestsPerUser.end() && --pending->second == 0) {
+        pendingRequestsPerUser.erase(pending);
+    }
+
+    auto deferred = deferredRequests.find(username);
+    if (deferred != deferredRequests.end()) {
+        auto& queue = deferred->second;
+        auto* request = queue.front();
+        queue.pop_front();
+        --numDeferredRequests;
+        incomingRequests.push(request);
+
+        // Move the requests identical to the released request along with
+        // it. They're queued right behind it, so that they get attached to
+        // it once it is sent instead of each of them using up the slot
+        // released by a response (while the requests which can't be
+        // deduplicated stay held back)
+        const auto key = request->getDeduplicationKey();
+        if (!key.empty()) {
+            for (auto iter = queue.begin(); iter != queue.end();) {
+                if ((*iter)->getDeduplicationKey() == key) {
+                    incomingRequests.push(*iter);
+                    --numDeferredRequests;
+                    iter = queue.erase(iter);
+                } else {
+                    ++iter;
+                }
+            }
+        }
+        if (queue.empty()) {
+            deferredRequests.erase(deferred);
+        }
+    }
+}
+
 void ExternalAuthManagerThread::updateQueueStats() {
     numPendingRequests = requestMap.size();
-    numQueuedRequests = incomingRequests.size();
+    numQueuedRequests = incomingRequests.size() + numDeferredRequests;
 }
 
 bool ExternalAuthManagerThread::haveRbacEntryForUser(

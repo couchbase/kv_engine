@@ -21,6 +21,7 @@
 #include <chrono>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <unordered_map>
 #include <vector>
@@ -154,7 +155,9 @@ protected:
 
     /**
      * Timeout a request if a response has not been received within
-     * the duration defined by externalAuthRequestTimeout
+     * the duration defined by externalAuthRequestTimeout, and requests
+     * held back in deferredRequests which have waited for that duration
+     * since they were queued
      */
     void handleTimeoutRequest();
 
@@ -190,6 +193,11 @@ protected:
         std::string key;
         /** Tasks with an identical request waiting for the same response */
         std::vector<AuthnAuthzServiceTask*> followers;
+        /**
+         * The user the request is for (empty if not subject to the per
+         * user limit)
+         */
+        std::string username;
     };
 
     /**
@@ -212,6 +220,37 @@ protected:
      * with the mutex held.
      */
     void removeDeduplicationKey(PendingRequest& request);
+
+    /** The number of requests in flight per user */
+    std::unordered_map<std::string, size_t> pendingRequestsPerUser;
+
+    /**
+     * Requests held back as the user had reached the limit of requests
+     * in flight (maxPendingRequestsPerUser)
+     */
+    std::unordered_map<std::string, std::deque<AuthnAuthzServiceTask*>>
+            deferredRequests;
+
+    /** The total number of requests in deferredRequests */
+    size_t numDeferredRequests = 0;
+
+    /**
+     * Get the time when the next request in flight (or held back in
+     * deferredRequests) times out. Must be called with the mutex held.
+     *
+     * @return the time point, or an empty optional if there are no
+     *         requests which may time out
+     */
+    [[nodiscard]] std::optional<std::chrono::steady_clock::time_point>
+    getNextTimeout() const;
+
+    /**
+     * A request for the user completed. Release its slot and move the
+     * next request held back for the user (if any), and the requests
+     * held back for the user identical to it, to the queue of requests
+     * to send. Must be called with the mutex held.
+     */
+    void releaseUserSlot(const std::string& username);
 
     // The multimap to store the opaque of pending requests sorted by their
     // timeout times
@@ -280,6 +319,12 @@ protected:
     cb::RelaxedAtomic<size_t> totalAuthRequestDeduplicated;
 
     /**
+     * Counter incremented for each request held back as the user had
+     * reached the limit of requests in flight
+     */
+    cb::RelaxedAtomic<size_t> totalAuthRequestFairnessDeferred;
+
+    /**
      * Counter incremented for each request which had to wait in
      * incomingRequests as all of the slots for pending requests were in use
      */
@@ -329,8 +374,8 @@ protected:
 
     /**
      * The number of requests waiting to be sent (the size of
-     * incomingRequests). Kept separately so that addStats() doesn't need to
-     * acquire the mutex
+     * incomingRequests and deferredRequests). Kept separately so that
+     * addStats() doesn't need to acquire the mutex
      */
     cb::RelaxedAtomic<size_t> numQueuedRequests;
 
@@ -415,6 +460,13 @@ protected:
     // Cap the number of pending requests to set a cap on max data sent to
     // ns_server
     static constexpr size_t maxPendingRequests = 100;
+
+    /**
+     * Cap the number of pending requests for a single user so that a
+     * single user can't consume all of the slots (identical requests are
+     * deduplicated and don't count towards the limit)
+     */
+    static constexpr size_t maxPendingRequestsPerUser = 10;
 };
 
 extern std::unique_ptr<ExternalAuthManagerThread> externalAuthManager;
