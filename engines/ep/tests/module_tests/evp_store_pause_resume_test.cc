@@ -71,7 +71,6 @@ protected:
                    "shards";
 
         auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
-        engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
         if (isMagma()) {
             engine->getConfiguration().setMagmaCompactionMaxConcurrentRatio(
                     1.0);

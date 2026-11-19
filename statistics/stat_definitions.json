@@ -1185,7 +1185,7 @@
     {
         "key": "ep_workload_pattern",
         "unit": "none",
-        "description": "Workload pattern (mixed, read_heavy, write_heavy) monitored at runtime",
+        "description": "Workload pattern (mixed, read_heavy, write_heavy), as configured by workload_pattern_default",
         "prometheus": false,
         "added": "7.0.0"
     },

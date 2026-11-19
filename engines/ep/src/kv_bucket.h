@@ -737,8 +737,6 @@ public:
     void wakeUpChkRemoversAndGetNotified(
             const std::shared_ptr<cb::Waiter>& waiter, size_t count) override;
 
-    void runWorkloadMonitor() override;
-
     void runDefragmenterTask() override;
 
     /**
@@ -1658,8 +1656,7 @@ protected:
     using Defragmenters = folly::Synchronized<std::vector<Defragmenter>>;
     Defragmenters defragmenterTasks;
 
-    float                           bfilterResidencyThreshold;
-    ExTask workloadMonitorTask;
+    float bfilterResidencyThreshold;
     std::shared_ptr<ItemCompressorTask> itemCompressorTask;
     // The itemFreqDecayerTask is used to decay the frequency count of items
     // stored in the hash table.  This is required to ensure that all the

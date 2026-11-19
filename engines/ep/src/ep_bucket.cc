@@ -1228,7 +1228,7 @@ cb::engine_errc EPBucket::scheduleOrRescheduleCompaction(
     auto handle = compactionTasks.wlock();
 
     // First, let's update compaction concurrency, in case the workload
-    // pattern has changed to/from READ_HEAVY.
+    // pattern has changed to/from read_heavy.
     updateCompactionConcurrency();
 
     // find the earliest time the compaction task should start, to obey
@@ -1326,7 +1326,8 @@ void EPBucket::updateCompactionConcurrency() {
         return;
     }
 
-    if (engine.getWorkLoadPolicy().getWorkLoadPattern() == READ_HEAVY) {
+    if (engine.getConfiguration().getWorkloadPatternDefault() ==
+        cb::config::WorkloadPatternDefault::ReadHeavy) {
         // only allow one compaction task if the workload is read heavy
         compactionSemaphore->setCapacity(1);
         return;

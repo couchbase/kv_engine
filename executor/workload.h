@@ -10,10 +10,8 @@
  */
 #pragma once
 
-#include <atomic>
-
 #include <platform/sysinfo.h>
-#include <string>
+#include <algorithm>
 
 enum bucket_priority_t {
     HIGH_BUCKET_PRIORITY = 6,
@@ -21,17 +19,13 @@ enum bucket_priority_t {
     NO_BUCKET_PRIORITY = 0
 };
 
-enum workload_pattern_t { READ_HEAVY, WRITE_HEAVY, MIXED };
-
 /**
  * Workload optimization policy
  */
 class WorkLoadPolicy {
 public:
     WorkLoadPolicy(int m, int numShards)
-        : maxNumWorkers(m),
-          maxNumShards(numShards),
-          workloadPattern(READ_HEAVY) {
+        : maxNumWorkers(m), maxNumShards(numShards) {
         if (maxNumShards == 0) {
             // If user didn't specify a maximum shard count, then auto-select
             // based on the number of available CPUs.
@@ -60,27 +54,7 @@ public:
         return maxNumWorkers;
     }
 
-    workload_pattern_t getWorkLoadPattern() {
-        return workloadPattern.load();
-    }
-
-    std::string stringOfWorkLoadPattern() {
-        switch (workloadPattern.load()) {
-        case READ_HEAVY:
-            return "read_heavy";
-        case WRITE_HEAVY:
-            return "write_heavy";
-        default:
-            return "mixed";
-        }
-    }
-
-    void setWorkLoadPattern(workload_pattern_t pattern) {
-        workloadPattern.store(pattern);
-    }
-
 private:
     size_t maxNumWorkers;
     size_t maxNumShards;
-    std::atomic<workload_pattern_t> workloadPattern;
 };

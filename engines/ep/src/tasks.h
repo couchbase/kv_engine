@@ -284,34 +284,3 @@ private:
     CookieIface& cookie;
     const std::string description;
 };
-
-/**
- * A task that monitors if a bucket is read-heavy, write-heavy, or mixed.
- */
-class WorkLoadMonitor : public EpTask {
-public:
-    explicit WorkLoadMonitor(EventuallyPersistentEngine& e,
-                             bool completeBeforeShutdown = false);
-
-    bool run() override;
-
-    std::chrono::microseconds maxExpectedDuration() const override {
-        // Runtime should be very quick (lookup a few statistics; perform
-        // some calculation on them). p99.9 is <50us.
-        return std::chrono::milliseconds(1);
-    }
-
-    std::string getDescription() const override {
-        return "Monitoring a workload pattern";
-    }
-
-private:
-    void autoSelectWorkLoadPattern();
-    workload_pattern_t getDefaultWorkLoadPattern();
-
-    size_t getNumMutations();
-    size_t getNumGets();
-
-    size_t prevNumMutations;
-    size_t prevNumGets;
-};

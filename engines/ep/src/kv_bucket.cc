@@ -547,9 +547,6 @@ bool KVBucket::initialize() {
 
     createAndScheduleDurabilityCompletionTasks();
 
-    workloadMonitorTask = std::make_shared<WorkLoadMonitor>(engine, false);
-    ExecutorPool::get()->schedule(workloadMonitorTask);
-
     createAndScheduleDefragmenterTasks();
 
     enableItemCompressor();
@@ -2848,10 +2845,6 @@ void KVBucket::wakeUpChkRemoversAndGetNotified(
     for (size_t i = 0; i < toWake; i++) {
         chkRemovers[i]->wakeupAndGetNotified(waiter);
     }
-}
-
-void KVBucket::runWorkloadMonitor() {
-    workloadMonitorTask->execute("");
 }
 
 void KVBucket::runDefragmenterTask() {

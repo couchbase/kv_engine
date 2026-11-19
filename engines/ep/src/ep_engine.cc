@@ -3567,7 +3567,7 @@ cb::engine_errc EventuallyPersistentEngine::doEngineStatsLowCardinality(
     collector.addStat(Key::ep_num_ops_get_meta_on_set_meta,
                       epstats.numOpsGetMetaOnSetWithMeta);
     collector.addStat(Key::ep_workload_pattern,
-                      workload->stringOfWorkLoadPattern());
+                      configuration.getWorkloadPatternDefaultString());
     collector.addStat(Key::ep_num_invalid_cas, epstats.numInvalidCas);
     collector.addStat(Key::ep_num_cas_regenerated, epstats.numCasRegenerated);
 

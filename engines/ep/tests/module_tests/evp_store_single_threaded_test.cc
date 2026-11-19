@@ -7646,8 +7646,6 @@ MutationStatus STParameterizedBucketTest::public_processSet(
 TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentTasksOverride) {
     auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
     auto& semaphore = mockEP.public_getCompactionSemaphore();
-    // WorkLoadPolicy starts as READ_HEAVY; move off it so the ratio applies.
-    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
     if (isMagma()) {
         engine->getConfiguration().setMagmaCompactionMaxConcurrentRatio(1.0);
     } else {
@@ -7679,7 +7677,8 @@ TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentTasksOverride) {
     EXPECT_EQ(ExecutorPool::get()->getNumAuxIO() - 1, semaphore.getCapacity());
 
     // The override takes precedence over read_heavy.
-    engine->getWorkLoadPolicy().setWorkLoadPattern(READ_HEAVY);
+    engine->getConfiguration().setWorkloadPatternDefault(
+            cb::config::WorkloadPatternDefault::ReadHeavy);
     engine->getConfiguration().setCompactionMaxConcurrentTasks(2);
     mockEP.public_updateCompactionConcurrency();
     EXPECT_EQ(2, semaphore.getCapacity());
@@ -7689,7 +7688,8 @@ TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentTasksOverride) {
     mockEP.public_updateCompactionConcurrency();
     EXPECT_EQ(1, semaphore.getCapacity());
 
-    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+    engine->getConfiguration().setWorkloadPatternDefault(
+            cb::config::WorkloadPatternDefault::Mixed);
     mockEP.public_updateCompactionConcurrency();
     EXPECT_EQ(ratioCapacity, semaphore.getCapacity());
 }
@@ -7703,7 +7703,6 @@ TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioDefault) {
     auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
     auto& semaphore = mockEP.public_getCompactionSemaphore();
     auto& config = engine->getConfiguration();
-    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
 
     EXPECT_FLOAT_EQ(0.5f, config.getCompactionMaxConcurrentRatio());
     if (isMagma()) {
@@ -7753,7 +7752,6 @@ TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioDefault) {
  */
 TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioFloor) {
     auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
-    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
     if (isMagma()) {
         engine->getConfiguration().setMagmaCompactionMaxConcurrentRatio(
                 0.0001f);
@@ -7767,6 +7765,39 @@ TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioFloor) {
     const size_t expected =
             std::max(size_t(1), std::min(floorTasks, maxTasks));
     EXPECT_EQ(expected, mockEP.public_getCompactionSemaphore().getCapacity());
+}
+
+/**
+ * workload_pattern_default=read_heavy limits compaction to a single concurrent
+ * task; other patterns use the compaction_max_concurrent_ratio limit. The
+ * setting is dynamic and is applied the next time the concurrency is updated.
+ */
+TEST_P(STParamPersistentBucketTest,
+       WorkloadPatternLimitsCompactionConcurrency) {
+    auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
+    auto& semaphore = mockEP.public_getCompactionSemaphore();
+    if (isMagma()) {
+        engine->getConfiguration().setMagmaCompactionMaxConcurrentRatio(1.0);
+    } else {
+        engine->getConfiguration().setCompactionMaxConcurrentRatio(1.0);
+    }
+
+    mockEP.public_updateCompactionConcurrency();
+    const auto mixedCapacity = semaphore.getCapacity();
+    ASSERT_GT(mixedCapacity, 1);
+
+    std::string msg;
+    ASSERT_EQ(cb::engine_errc::success,
+              engine->setFlushParam(
+                      "workload_pattern_default", "read_heavy", msg));
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(1, semaphore.getCapacity());
+
+    ASSERT_EQ(cb::engine_errc::success,
+              engine->setFlushParam(
+                      "workload_pattern_default", "write_heavy", msg));
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(mixedCapacity, semaphore.getCapacity());
 }
 
 /**

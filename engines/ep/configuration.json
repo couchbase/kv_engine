@@ -1232,17 +1232,10 @@
                 }
             }
         },
-        "workload_monitor_enabled": {
-            "added": "7.2.8",
-            "default": "false",
-            "type": "bool",
-            "dynamic": true,
-            "desc": "True if the workload monitor is enabled. If false, the default workload pattern is used."
-        },
         "workload_pattern_default": {
             "added": "7.2.8",
             "default": "mixed",
-            "descr": "Sets the default bucket workload pattern, used when the workload monitor is disabled. \"read_heavy\" limits the compaction concurrency. The remaining values are unused.",
+            "descr": "Sets the bucket workload pattern. \"read_heavy\" limits the compaction concurrency to one. The remaining values are equivalent.",
             "dynamic": true,
             "type": "std::string",
             "validator": {

@@ -115,7 +115,6 @@ static const std::unordered_set<std::string_view> flushParamSet{
         "history_retention_bytes",
         "continuous_backup_enabled",
         "continuous_backup_interval",
-        "workload_monitor_enabled",
         "workload_pattern_default",
         /* defragmenter */
         "defragmenter_enabled",
