@@ -152,6 +152,8 @@ public:
             store.setMonitorTaskInterval(std::chrono::seconds(value));
         } else if (key == "fragmentation_backpressure_min_quota") {
             store.setFragmentationBackpressureMinQuota(value);
+        } else if (key == "compaction_max_concurrent_tasks") {
+            store.setCompactionMaxConcurrentTasks(value);
         } else {
             EP_LOG_WARN("Failed to change value for unknown variable, {}", key);
         }
@@ -398,6 +400,11 @@ KVBucket::KVBucket(EventuallyPersistentEngine& theEngine)
     compactionMaxConcurrency = config.getCompactionMaxConcurrentRatio();
     config.addValueChangedListener(
             "compaction_max_concurrent_ratio",
+            std::make_unique<EPStoreValueChangeListener>(*this));
+
+    compactionMaxConcurrentTasks = config.getCompactionMaxConcurrentTasks();
+    config.addValueChangedListener(
+            "compaction_max_concurrent_tasks",
             std::make_unique<EPStoreValueChangeListener>(*this));
 
     config.addValueChangedListener(

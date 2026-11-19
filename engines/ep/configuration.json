@@ -281,14 +281,35 @@
             }
         },
         "compaction_max_concurrent_ratio": {
-            "default": "0.5",
-            "descr" : "Maximum number of CompactVBucketTask tasks which can run concurrently, as a fraction of the possible Writer task concurrency. Note that a minimum of 1, and a maximum of N-1 CompactVBucketTasks will be run (where N is the possible Writer task concurrency), to ensure both forward progress for Compaction and Flushing.",
+            "default": {
+                "if": {
+                    "backend": {
+                        "equals": "magma",
+                        "then": "0.06"
+                    },
+                    "else": "0.5"
+                }
+            },
+            "descr" : "Maximum number of CompactVBucketTask tasks which can run concurrently, as a fraction of the possible Writer task concurrency. Defaults lower for Magma, where these tasks are mostly collection-drop purges which each add compaction work to Magma's own compactor threads. Note that a minimum of 1 (2 for Magma), and a maximum of N-1 CompactVBucketTasks will be run (where N is the number of AuxIO threads), to ensure both forward progress for Compaction and Flushing.",
             "dynamic": true,
             "type" : "float",
             "validator": {
                 "range": {
                     "min": 0.0,
                     "max": 1.0
+                }
+            }
+        },
+        "compaction_max_concurrent_tasks": {
+            "added": "8.0.5",
+            "default": "0",
+            "descr" : "Maximum number of CompactVBucketTask tasks which can run concurrently. If non-zero this overrides compaction_max_concurrent_ratio and workload_pattern_default; if zero the limit is derived from compaction_max_concurrent_ratio. A minimum of 1, and a maximum of N-1 CompactVBucketTasks will be run (where N is the number of AuxIO threads).",
+            "dynamic": true,
+            "type" : "size_t",
+            "validator": {
+                "range": {
+                    "min": 0,
+                    "max": 128
                 }
             }
         },

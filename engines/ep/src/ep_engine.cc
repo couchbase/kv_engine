@@ -782,6 +782,8 @@ cb::engine_errc EventuallyPersistentEngine::setFlushParam(
             configuration.setItemCompressorChunkDuration(std::stoull(val));
         } else if (key == "compaction_max_concurrent_ratio") {
             configuration.setCompactionMaxConcurrentRatio(std::stof(val));
+        } else if (key == "compaction_max_concurrent_tasks") {
+            configuration.setCompactionMaxConcurrentTasks(std::stoull(val));
         } else if (key == "chk_expel_enabled") {
             configuration.setChkExpelEnabled(cb_stob(val));
         } else if (key == "dcp_min_compression_ratio") {

@@ -6950,6 +6950,110 @@ MutationStatus STParameterizedBucketTest::public_processSet(
 }
 
 /**
+ * MB-75438: A non-zero compaction_max_concurrent_tasks sets the compaction
+ * concurrency directly, overriding the ratio and the read_heavy workload
+ * pattern. Zero falls back to the ratio.
+ */
+TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentTasksOverride) {
+    auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
+    auto& semaphore = mockEP.public_getCompactionSemaphore();
+    // WorkLoadPolicy starts as READ_HEAVY; move off it so the ratio applies.
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+    engine->getConfiguration().setCompactionMaxConcurrentRatio(1.0);
+
+    mockEP.public_updateCompactionConcurrency();
+    const auto ratioCapacity = semaphore.getCapacity();
+    ASSERT_GT(ratioCapacity, 1);
+
+    // Set through the flush_param path, as cbepctl does.
+    std::string msg;
+    ASSERT_EQ(
+            cb::engine_errc::success,
+            engine->setFlushParam("compaction_max_concurrent_tasks", "2", msg));
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(2, semaphore.getCapacity());
+
+    // Values above the validator's maximum are rejected and leave the
+    // current setting unchanged.
+    EXPECT_EQ(cb::engine_errc::invalid_arguments,
+              engine->setFlushParam(
+                      "compaction_max_concurrent_tasks", "129", msg));
+    EXPECT_EQ(2, engine->getConfiguration().getCompactionMaxConcurrentTasks());
+
+    // The override still leaves one AuxIO slot free for other tasks.
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(128);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(ExecutorPool::get()->getNumAuxIO() - 1, semaphore.getCapacity());
+
+    // The override takes precedence over read_heavy.
+    engine->getWorkLoadPolicy().setWorkLoadPattern(READ_HEAVY);
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(2);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(2, semaphore.getCapacity());
+
+    // Zero falls back to the workload pattern and ratio.
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(0);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(1, semaphore.getCapacity());
+
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(ratioCapacity, semaphore.getCapacity());
+}
+
+/**
+ * MB-75438: compaction_max_concurrent_ratio defaults to 0.06 for Magma and 0.5
+ * for other backends, and can be changed at runtime on either.
+ */
+TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioDefault) {
+    auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
+    auto& config = engine->getConfiguration();
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+
+    const float expected = config.getBackendString() == "magma" ? 0.06f : 0.5f;
+    EXPECT_FLOAT_EQ(expected, config.getCompactionMaxConcurrentRatio());
+
+    const auto* pool = ExecutorPool::get();
+    const size_t limit = std::min({pool->getNumWriters(),
+                                   store->getVBuckets().getNumShards(),
+                                   pool->getNumAuxIO()});
+    const size_t maxTasks = pool->getNumAuxIO() - 1;
+    const size_t floorTasks = config.getBackendString() == "magma" ? 2 : 1;
+    const size_t minTasks =
+            std::max(size_t(1), std::min(floorTasks, maxTasks));
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(std::clamp(static_cast<size_t>(limit * expected),
+                         minTasks,
+                         maxTasks),
+              mockEP.public_getCompactionSemaphore().getCapacity());
+
+    std::string msg;
+    ASSERT_EQ(cb::engine_errc::success,
+              engine->setFlushParam(
+                      "compaction_max_concurrent_ratio", "1.0", msg));
+    EXPECT_FLOAT_EQ(1.0f, config.getCompactionMaxConcurrentRatio());
+}
+
+/**
+ * MB-75438: Magma's ratio-derived compaction concurrency has a floor of two
+ * tasks (when AuxIO allows), so a low ratio doesn't serialise compactions on
+ * small nodes. Other backends keep a floor of one.
+ */
+TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioFloor) {
+    auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+    engine->getConfiguration().setCompactionMaxConcurrentRatio(0.0001f);
+    mockEP.public_updateCompactionConcurrency();
+
+    const size_t maxTasks = ExecutorPool::get()->getNumAuxIO() - 1;
+    const size_t floorTasks =
+            engine->getConfiguration().getBackendString() == "magma" ? 2 : 1;
+    const size_t expected =
+            std::max(size_t(1), std::min(floorTasks, maxTasks));
+    EXPECT_EQ(expected, mockEP.public_getCompactionSemaphore().getCapacity());
+}
+
+/**
  * A CompactTask which is queued waiting for a compaction concurrency token, and
  * is then cancelled (its vbucket deleted, e.g. by rebalance) must not consume
  * the signal when a token is released. Previously the dead task took the

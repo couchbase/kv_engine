@@ -714,6 +714,10 @@ public:
         compactionMaxConcurrency = to;
     }
 
+    void setCompactionMaxConcurrentTasks(size_t to) override {
+        compactionMaxConcurrentTasks = to;
+    }
+
     bool isAccessScannerEnabled() override {
         return accessScanner.rlock()->enabled;
     }
@@ -1557,6 +1561,12 @@ protected:
      * avoid taking that mutex on every compaction schedule.
      */
     float compactionMaxConcurrency;
+
+    /**
+     * Cached copy of Configuration::compaction_max_concurrent_tasks. When
+     * non-zero it overrides the limit derived from compactionMaxConcurrency.
+     */
+    std::atomic<size_t> compactionMaxConcurrentTasks{0};
 
     /**
      * Factory function which returns on object to handle SyncWrite timeouts
