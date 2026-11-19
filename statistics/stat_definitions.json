@@ -3104,6 +3104,35 @@
         "added": "8.0.0"
     },
     {
+        "key": "auth_external_deduplicated",
+        "description": "The number of requests to the external authentication provider which waited for the response of an identical request already in flight instead of being sent",
+        "unit": "none",
+        "type": "counter",
+        "added": "8.6.0"
+    },
+    {
+        "key": "auth_external_limit_reached",
+        "description": "The number of requests to the external authentication provider which had to wait as the limit of requests in flight was reached",
+        "long_description": "Requests received while the limit of requests in flight to the external authentication provider is reached are queued until a slot becomes available. A non-zero rate indicates that the external authentication provider is not keeping up with the authentication requests, which delays (and may starve) authentication of external users.",
+        "unit": "none",
+        "type": "counter",
+        "added": "8.6.0"
+    },
+    {
+        "key": "auth_external_pending",
+        "description": "The number of requests currently in flight to the external authentication provider",
+        "unit": "count",
+        "type": "gauge",
+        "added": "8.6.0"
+    },
+    {
+        "key": "auth_external_queued",
+        "description": "The number of requests waiting to be sent to the external authentication provider",
+        "unit": "count",
+        "type": "gauge",
+        "added": "8.6.0"
+    },
+    {
         "key": "auth_external_authentication_duration",
         "unit": "microseconds",
         "type": "histogram",

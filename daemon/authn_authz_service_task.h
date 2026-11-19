@@ -41,6 +41,19 @@ public:
     virtual void externalResponse(cb::mcbp::Status status,
                                   std::string_view payload) = 0;
 
+    /**
+     * Get the key used to identify requests to the external service
+     * with an identical payload (and thereby an identical response).
+     * Requests with the same key may share a single request to the
+     * external service.
+     *
+     * @return the key, or an empty string if the request can't be
+     *         deduplicated
+     */
+    [[nodiscard]] virtual std::string getDeduplicationKey() const {
+        return {};
+    }
+
     void recordStartTime() {
         Expects(startTime.time_since_epoch().count() == 0);
         startTime = steady_clock::now();

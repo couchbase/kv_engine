@@ -795,7 +795,9 @@ public:
         std::lock_guard<std::mutex> guard(mutex);
         connections.push_back(&provider);
         while (requestMap.size() < maxPendingRequests) {
-            requestMap[next++] = std::make_pair(&provider, &pending);
+            auto& entry = requestMap[next++];
+            entry.provider = &provider;
+            entry.task = &pending;
         }
         incomingRequests.push(&queued);
     }

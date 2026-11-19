@@ -12,6 +12,7 @@
 #include "connection.h"
 #include "cookie.h"
 #include "external_auth_manager_thread.h"
+#include <cbcrypto/digest.h>
 #include <cblogger/logger.h>
 #include <cbsasl/server.h>
 #include <mcbp/protocol/status.h>
@@ -39,6 +40,15 @@ std::string SaslAuthTask::getUsername() const {
 
 nlohmann::json SaslAuthTask::getPeer() const {
     return cookie.getConnection().getPeername();
+}
+
+std::string SaslAuthTask::getDeduplicationKey() const {
+    if (mechanism != "PLAIN") {
+        return {};
+    }
+    // Use a digest of the challenge (which contains the password) to
+    // avoid keeping more copies of the password around
+    return cb::crypto::digest(cb::crypto::Algorithm::SHA256, challenge);
 }
 
 void SaslAuthTask::logIfSlowResponse() const {

@@ -51,6 +51,7 @@ void ExternalAuthManagerThread::remove(Connection& connection) {
 void ExternalAuthManagerThread::enqueueRequest(AuthnAuthzServiceTask& request) {
     std::lock_guard<std::mutex> guard(mutex);
     incomingRequests.push(&request);
+    updateQueueStats();
     condition_variable.notify_all();
 }
 
@@ -141,6 +142,8 @@ void ExternalAuthManagerThread::run() {
             pushActiveUsers();
             activeUsersLastSent = now;
         }
+
+        updateQueueStats();
     }
 }
 
@@ -183,18 +186,37 @@ void ExternalAuthManagerThread::processRequestQueue() {
                     R"({"error":{"context":"External auth service is down"}})";
             incommingResponse.emplace_back(
                     std::make_unique<AuthResponse>(next, msg));
-            requestMap[next++] =
-                    std::make_pair(nullptr, incomingRequests.front());
+            requestMap[next++].task = incomingRequests.front();
             ++totalAuthRequestSent;
-            incomingRequests.pop();
+            popIncomingRequest();
         }
         return;
     }
 
-    while (!incomingRequests.empty() &&
-           requestMap.size() < maxPendingRequests) {
-        auto* provider = authprovider.next();
+    while (!incomingRequests.empty()) {
         auto currentRequest = incomingRequests.front();
+        auto key = currentRequest->getDeduplicationKey();
+        if (attachToInflightRequest(*currentRequest, key)) {
+            popIncomingRequest();
+            continue;
+        }
+
+        if (requestMap.size() >= maxPendingRequests) {
+            // The requests further back in the queue identical to a
+            // request in flight don't need a slot. Attach them now, as
+            // the request they match may have completed once they reach
+            // the front of the queue
+            attachQueuedDuplicates();
+
+            // All of the requests still in the queue have to wait for a
+            // free slot. Count the ones we haven't counted before
+            totalAuthRequestLimitReached +=
+                    incomingRequests.size() - numLimitReachedCounted;
+            numLimitReachedCounted = incomingRequests.size();
+            break;
+        }
+
+        auto* provider = authprovider.next();
         currentRequest->recordStartTime();
 
         if (auto* getAuthz =
@@ -294,15 +316,70 @@ void ExternalAuthManagerThread::processRequestQueue() {
             LOG_CRITICAL_RAW(
                     "ExternalAuthManagerThread::processRequestQueue(): "
                     "Invalid entry found in request queue!");
-            incomingRequests.pop();
+            popIncomingRequest();
             continue;
         }
-        requestMap[next] = std::make_pair(provider, currentRequest);
+        if (!key.empty()) {
+            inflightRequests[key] = next;
+        }
+        auto& entry = requestMap[next];
+        entry.provider = provider;
+        entry.task = currentRequest;
+        entry.key = std::move(key);
         auto timeout = currentRequest->getStartTime() +
                        getExternalAuthRequestTimeout();
         pendingRequests.emplace(timeout, next++);
         ++totalAuthRequestSent;
+        popIncomingRequest();
+    }
+}
+
+bool ExternalAuthManagerThread::attachToInflightRequest(
+        AuthnAuthzServiceTask& request, const std::string& key) {
+    if (key.empty()) {
+        return false;
+    }
+    auto found = inflightRequests.find(key);
+    if (found == inflightRequests.end()) {
+        return false;
+    }
+    // An identical request is already in flight; wait for its response
+    // instead of sending another request
+    request.recordStartTime();
+    requestMap[found->second].followers.push_back(&request);
+    ++totalAuthRequestDeduplicated;
+    return true;
+}
+
+void ExternalAuthManagerThread::attachQueuedDuplicates() {
+    if (inflightRequests.empty()) {
+        return;
+    }
+
+    // Keep the order of the requests left in the queue, and the number of
+    // requests at the front of the queue already counted as having to
+    // wait for a free slot
+    std::queue<AuthnAuthzServiceTask*> remaining;
+    size_t counted = 0;
+    for (size_t position = 0; !incomingRequests.empty(); ++position) {
+        auto* request = incomingRequests.front();
         incomingRequests.pop();
+        if (!attachToInflightRequest(*request,
+                                     request->getDeduplicationKey())) {
+            if (position < numLimitReachedCounted) {
+                ++counted;
+            }
+            remaining.push(request);
+        }
+    }
+    incomingRequests.swap(remaining);
+    numLimitReachedCounted = counted;
+}
+
+void ExternalAuthManagerThread::popIncomingRequest() {
+    incomingRequests.pop();
+    if (numLimitReachedCounted > 0) {
+        --numLimitReachedCounted;
     }
 }
 
@@ -324,7 +401,9 @@ void ExternalAuthManagerThread::processResponseQueue() {
             LOG_WARNING_CTX("processResponseQueue(): Ignoring unknown opaque",
                             {"opaque", entry->opaque});
         } else {
-            auto* task = iter->second.second;
+            auto* task = iter->second.task;
+            auto followers = std::move(iter->second.followers);
+            removeDeduplicationKey(iter->second);
             auto responseTime =
                     std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() -
@@ -351,6 +430,9 @@ void ExternalAuthManagerThread::processResponseQueue() {
             ++totalAuthRequestReceived;
             mutex.unlock();
             task->externalResponse(entry->status, entry->payload);
+            for (auto* follower : followers) {
+                follower->externalResponse(entry->status, entry->payload);
+            }
             mutex.lock();
         }
         responses.pop_front();
@@ -374,6 +456,10 @@ void ExternalAuthManagerThread::handleTimeoutRequest() {
                     R"({"error":{"context":"No response from external auth service"}})";
             incommingResponse.emplace_back(
                     std::make_unique<AuthResponse>(iter->second, msg));
+            auto request = requestMap.find(iter->second);
+            if (request != requestMap.end()) {
+                removeDeduplicationKey(request->second);
+            }
             iter = pendingRequests.erase(iter);
         } else {
             break;
@@ -392,14 +478,15 @@ void ExternalAuthManagerThread::purgePendingDeadConnections() {
                 R"({"error":{"context":"External auth service is down"}})";
 
         for (auto& req : requestMap) {
-            if (req.second.first == connection) {
+            if (req.second.provider == connection) {
                 // We don't need to check if we've got a response queued
                 // already, as we'll ignore unknown responses..
                 // We need to fix this if we want to redistribute
                 // them over to another provider
                 incommingResponse.emplace_back(
                         std::make_unique<AuthResponse>(req.first, msg));
-                req.second.first = nullptr;
+                req.second.provider = nullptr;
+                removeDeduplicationKey(req.second);
             }
         }
 
@@ -427,6 +514,25 @@ void ExternalAuthManagerThread::addStats(const StatCollector& collector) const {
     using namespace cb::stats;
     collector.addStat(Key::auth_external_sent, totalAuthRequestSent);
     collector.addStat(Key::auth_external_received, totalAuthRequestReceived);
+    collector.addStat(Key::auth_external_deduplicated,
+                      totalAuthRequestDeduplicated);
+    collector.addStat(Key::auth_external_limit_reached,
+                      totalAuthRequestLimitReached);
+    collector.addStat(Key::auth_external_pending, numPendingRequests);
+    collector.addStat(Key::auth_external_queued, numQueuedRequests);
+}
+
+void ExternalAuthManagerThread::removeDeduplicationKey(
+        PendingRequest& request) {
+    if (!request.key.empty()) {
+        inflightRequests.erase(request.key);
+        request.key.clear();
+    }
+}
+
+void ExternalAuthManagerThread::updateQueueStats() {
+    numPendingRequests = requestMap.size();
+    numQueuedRequests = incomingRequests.size();
 }
 
 bool ExternalAuthManagerThread::haveRbacEntryForUser(

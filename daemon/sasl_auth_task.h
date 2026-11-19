@@ -53,6 +53,13 @@ public:
     void externalResponse(cb::mcbp::Status status,
                           std::string_view payload) override;
 
+    /**
+     * Only PLAIN authentication may be deduplicated. It consists of a
+     * single step, whereas the other mechanisms carry the context of an
+     * ongoing authentication which only belongs to a single connection.
+     */
+    [[nodiscard]] std::string getDeduplicationKey() const override;
+
     void logIfSlowResponse() const;
 
     std::string getUsername() const;

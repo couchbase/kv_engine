@@ -174,14 +174,44 @@ protected:
     /// The next value to use in the opaque field
     uint32_t next = 0;
 
-    /// The map between the opaque field being used and the SaslAuthTask
-    /// requested the operation
-    /// Second should be a std pair of a connection and a task, so that
-    /// when we remove a connection we can iterate over the entire
-    /// map and create aborts for the one we don't have anymore (or
-    /// we could redistribute them O:)
-    std::unordered_map<uint32_t, std::pair<Connection*, AuthnAuthzServiceTask*>>
-            requestMap;
+    /** Book-keeping for a request sent to the authentication provider */
+    struct PendingRequest {
+        /**
+         * The provider the request was sent to (nullptr if the provider
+         * is gone and a response is queued)
+         */
+        Connection* provider = nullptr;
+        /** The task which requested the operation */
+        AuthnAuthzServiceTask* task = nullptr;
+        /**
+         * The deduplication key for the request (empty if the request
+         * can't be deduplicated)
+         */
+        std::string key;
+        /** Tasks with an identical request waiting for the same response */
+        std::vector<AuthnAuthzServiceTask*> followers;
+    };
+
+    /**
+     * The map between the opaque field being used and the request.
+     * We keep track of the connection used so that when we remove a
+     * connection we can iterate over the entire map and create aborts
+     * for the one we don't have anymore (or we could redistribute them O:)
+     */
+    std::unordered_map<uint32_t, PendingRequest> requestMap;
+
+    /**
+     * The map between the deduplication key of the requests currently
+     * in flight and the opaque used for the request
+     */
+    std::unordered_map<std::string, uint32_t> inflightRequests;
+
+    /**
+     * Stop new requests from being attached to the provided request (it
+     * timed out, or the provider it was sent to is gone). Must be called
+     * with the mutex held.
+     */
+    void removeDeduplicationKey(PendingRequest& request);
 
     // The multimap to store the opaque of pending requests sorted by their
     // timeout times
@@ -242,6 +272,73 @@ protected:
 
     // Counter incremented for each request removed from the requestMap
     cb::RelaxedAtomic<size_t> totalAuthRequestReceived;
+
+    /**
+     * Counter incremented for each request attached to an identical
+     * request already in flight
+     */
+    cb::RelaxedAtomic<size_t> totalAuthRequestDeduplicated;
+
+    /**
+     * Counter incremented for each request which had to wait in
+     * incomingRequests as all of the slots for pending requests were in use
+     */
+    cb::RelaxedAtomic<size_t> totalAuthRequestLimitReached;
+
+    /**
+     * The number of requests at the front of incomingRequests already
+     * counted in totalAuthRequestLimitReached (so that we count each
+     * request only once)
+     */
+    size_t numLimitReachedCounted = 0;
+
+    /**
+     * Remove the request at the front of incomingRequests. Must be called
+     * with the mutex held
+     */
+    void popIncomingRequest();
+
+    /**
+     * Attach the request to an identical request in flight (if any) so
+     * that it receives the same response. Must be called with the mutex
+     * held.
+     *
+     * @param request the request to attach
+     * @param key the deduplication key of the request
+     * @return true if the request was attached (and must be removed from
+     *         incomingRequests), false if it must be sent
+     */
+    bool attachToInflightRequest(AuthnAuthzServiceTask& request,
+                                 const std::string& key);
+
+    /**
+     * Attach all of the requests in incomingRequests identical to a
+     * request in flight to that request (and remove them from the queue),
+     * keeping the order of the remaining requests. Used when the limit of
+     * requests in flight is reached, as the requests at the end of the
+     * queue would otherwise have to wait until the request they match
+     * has completed. Must be called with the mutex held
+     */
+    void attachQueuedDuplicates();
+
+    /**
+     * The number of requests currently in flight (the size of requestMap).
+     * Kept separately so that addStats() doesn't need to acquire the mutex
+     */
+    cb::RelaxedAtomic<size_t> numPendingRequests;
+
+    /**
+     * The number of requests waiting to be sent (the size of
+     * incomingRequests). Kept separately so that addStats() doesn't need to
+     * acquire the mutex
+     */
+    cb::RelaxedAtomic<size_t> numQueuedRequests;
+
+    /**
+     * Update the gauges for the number of pending and queued requests.
+     * Must be called with the mutex held
+     */
+    void updateQueueStats();
 
     class ActiveUsers {
     public:
