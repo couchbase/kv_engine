@@ -25,6 +25,7 @@
 #include "programs/engine_testapp/mock_server.h"
 #include "test_helpers.h"
 #include "thread_gate.h"
+#include "vbucket_bgfetch_item.h"
 #include <executor/workload.h>
 #include <platform/dirutils.h>
 
@@ -911,6 +912,45 @@ public:
 
     magma::Status status;
 };
+
+TEST_F(MagmaKVStoreTest, GetMultiBySeqno) {
+    initialize_kv_store(kvstore.get(), vbid);
+    doWrite(1, true, "key");
+    doWrite(2, true, "other");
+
+    const auto key = makeDiskDocKey("key");
+    // Returns the number of reads by key
+    // Once magma counts GetBySeqno in NGets, count the reads by seqno instead
+    auto readsByKey = [this, &key](const std::vector<int64_t>& seqnos) {
+        vb_bgfetch_queue_t q;
+        for (auto seqno : seqnos) {
+            q[key].addBgFetch(std::make_unique<FrontEndBGFetchItem>(
+                    nullptr, ValueFilter::VALUES_DECOMPRESSED, 0, seqno));
+        }
+        size_t before = 0;
+        size_t after = 0;
+        EXPECT_TRUE(kvstore->getStat("magma_NGets", before));
+        kvstore->getMulti(
+                vbid, q, KVStoreIface::getDefaultCreateItemCallback());
+        EXPECT_TRUE(kvstore->getStat("magma_NGets", after));
+
+        const auto& gv = q[key].value;
+        EXPECT_EQ(cb::engine_errc::success, gv.getStatus());
+        if (gv.item) {
+            EXPECT_EQ("value1", gv.item->getValue()->to_string_view());
+        }
+        return after - before;
+    };
+
+    EXPECT_EQ(0, readsByKey({1}));
+    EXPECT_EQ(0, readsByKey({1, 1}));
+    // Requests with different seqnos, or with no seqno.
+    EXPECT_EQ(1, readsByKey({1, 2}));
+    EXPECT_EQ(1, readsByKey({0, 1}));
+    // The seqno holds another key, or no item.
+    EXPECT_EQ(1, readsByKey({2}));
+    EXPECT_EQ(1, readsByKey({99}));
+}
 
 TEST_F(MagmaKVStoreTest, readOnlyMode) {
     initialize_kv_store(kvstore.get(), vbid);

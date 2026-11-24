@@ -28,8 +28,10 @@ enum class ValueFilter;
  */
 class BGFetchItem {
 public:
-    BGFetchItem(cb::time::steady_clock::time_point initTime, uint64_t token)
-        : initTime(initTime), token(token) {
+    BGFetchItem(cb::time::steady_clock::time_point initTime,
+                uint64_t token,
+                int64_t bySeqno = 0)
+        : initTime(initTime), token(token), bySeqno(bySeqno) {
     }
 
     virtual ~BGFetchItem() = default;
@@ -75,6 +77,12 @@ public:
     // if the thread pauses at an interesting point for long enough that a
     // document can be updated and evicted.
     const uint64_t token;
+
+    /**
+     * Seqno of the StoredValue when this BgFetch was queued, or 0 if not
+     * known
+     */
+    const int64_t bySeqno;
 };
 
 /**
@@ -85,7 +93,8 @@ class FrontEndBGFetchItem : public BGFetchItem {
 public:
     FrontEndBGFetchItem(CookieIface* cookie,
                         ValueFilter filter,
-                        uint64_t token);
+                        uint64_t token,
+                        int64_t bySeqno = 0);
 
     void complete(EventuallyPersistentEngine& engine,
                   VBucketPtr& vb,
@@ -161,6 +170,12 @@ public:
      * of outstanding fetch requests.
      */
     ValueFilter getValueFilter() const;
+
+    /**
+     * @returns the seqno to read the item by, if all outstanding fetch requests
+     * have the same non-zero bySeqno, else 0, and the item is read by key
+     */
+    int64_t getBySeqno() const;
 
     /// Result the fetch.
     GetValue value;

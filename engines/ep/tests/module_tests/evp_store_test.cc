@@ -200,6 +200,90 @@ TEST_P(EPBucketTest, GetKeyStatsEjected) {
     }
 }
 
+TEST_P(EPBucketTest, BgFetchHasSeqnoOfNonResidentItem) {
+    auto key = makeStoredDocKey("key");
+    store_item(vbid, key, "value");
+    flush_vbucket_to_disk(vbid);
+    evict_key(vbid, key);
+
+    auto vb = store->getVBucket(vbid);
+    auto gv = store->get(key, vbid, cookie, QUEUE_BG_FETCH);
+    ASSERT_EQ(cb::engine_errc::would_block, gv.getStatus());
+
+    auto queue = vb->getBGFetchItems();
+    EXPECT_EQ(fullEviction() ? 0 : vb->getHighSeqno(),
+              queue.at(DiskDocKey(key)).getBySeqno());
+}
+
+TEST_P(EPBucketTest, BgFetchBySeqnoAfterUpdate) {
+    if (fullEviction()) {
+        GTEST_SKIP() << "Full eviction reads by key";
+    }
+    auto key = makeStoredDocKey("key");
+    store_item(vbid, key, "value1");
+    flush_vbucket_to_disk(vbid);
+    evict_key(vbid, key);
+
+    auto gv = store->get(key, vbid, cookie, QUEUE_BG_FETCH);
+    ASSERT_EQ(cb::engine_errc::would_block, gv.getStatus());
+
+    // Update and evict the key before the bgfetch runs. The bgfetch has the
+    // old seqno, so it reads value1, which must not be restored
+    store_item(vbid, key, "value2");
+    flush_vbucket_to_disk(vbid);
+    evict_key(vbid, key);
+
+    auto vb = store->getVBucket(vbid);
+    auto* sv = vb->ht.findForRead(key).storedValue;
+    ASSERT_TRUE(sv);
+    const auto seqno = sv->getBySeqno();
+    const auto cas = sv->getCas();
+
+    runBGFetcherTask();
+    EXPECT_FALSE(sv->isResident());
+    EXPECT_EQ(seqno, sv->getBySeqno());
+    EXPECT_EQ(cas, sv->getCas());
+
+    gv = store->get(key, vbid, cookie, QUEUE_BG_FETCH);
+    ASSERT_EQ(cb::engine_errc::would_block, gv.getStatus());
+    runBGFetcherTask();
+    gv = store->get(key, vbid, cookie, QUEUE_BG_FETCH);
+    ASSERT_EQ(cb::engine_errc::success, gv.getStatus());
+    EXPECT_EQ("value2", gv.item->getValueView());
+}
+
+TEST_P(EPBucketTest, BgFetchRestoresOnlyIfSeqnoUnchanged) {
+    if (fullEviction()) {
+        GTEST_SKIP() << "Full eviction removes the StoredValue";
+    }
+    auto key = makeStoredDocKey("key");
+    auto item = store_item(vbid, key, "value");
+    flush_vbucket_to_disk(vbid);
+    evict_key(vbid, key);
+
+    auto vb = store->getVBucket(vbid);
+    auto* sv = vb->ht.findForRead(key).storedValue;
+    ASSERT_TRUE(sv);
+    ASSERT_FALSE(sv->isResident());
+
+    auto complete = [&](int64_t fetchedSeqno) {
+        FrontEndBGFetchItem fetch(
+                nullptr, ValueFilter::VALUES_DECOMPRESSED, sv->getCas());
+        auto fetched = std::make_unique<Item>(item);
+        fetched->setBySeqno(fetchedSeqno);
+        GetValue gv(std::move(fetched));
+        fetch.value = &gv;
+        vb->completeBGFetchForSingleItem(
+                DiskDocKey(key), fetch, cb::time::steady_clock::now());
+    };
+
+    complete(sv->getBySeqno() + 1);
+    EXPECT_FALSE(sv->isResident());
+
+    complete(sv->getBySeqno());
+    EXPECT_TRUE(sv->isResident());
+}
+
 // Replace tests //////////////////////////////////////////////////////////////
 
 // Test replace against an ejected key.

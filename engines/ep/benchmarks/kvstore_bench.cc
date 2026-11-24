@@ -20,13 +20,16 @@
 #include "tests/module_tests/test_helpers.h"
 #include "vb_commit.h"
 #include "vbucket_state.h"
+#ifdef EP_USE_MAGMA
+#include "kvstore/magma-kvstore/magma-kvstore_config.h"
+#include "tests/mock/mock_magma_kvstore.h"
+#endif
 #include <benchmark/benchmark.h>
 #include <executor/workload.h>
 #include <folly/portability/GTest.h>
 #include <platform/dirutils.h>
 #include <programs/engine_testapp/mock_server.h>
-
-using namespace std::string_literals;
+#include <random>
 
 enum Storage {
     COUCHSTORE = 0
@@ -80,7 +83,7 @@ protected:
         Configuration config;
         uint16_t shardId = 0;
 
-        auto configStr = "dbname=KVStoreBench.db"s;
+        auto configStr = "dbname=KVStoreBench.db" + extraConfig;
         config.setMaxSize(536870912);
         switch (storage) {
         case COUCHSTORE: {
@@ -157,7 +160,24 @@ protected:
     std::unique_ptr<KVStoreIface> kvstore;
     Vbid vbid{0};
     uint64_t numItems;
+    std::string extraConfig;
 };
+
+#ifdef EP_USE_MAGMA
+/*
+ * Fixture for KVStore::getMulti. Magma writes each batch to disk. The third
+ * argument turns the magma block cache off (0) or on (1).
+ */
+class KVStoreGetMultiBench : public KVStoreBench {
+protected:
+    void SetUp(benchmark::State& state) override {
+        extraConfig = fmt::format(
+                ";magma_sync_every_batch=true;magma_enable_block_cache={}",
+                state.range(2) != 0);
+        KVStoreBench::SetUp(state);
+    }
+};
+#endif
 
 /*
  * Benchmark for KVStore::scan()
@@ -197,6 +217,82 @@ BENCHMARK_DEFINE_F(KVStoreBench, GetAggrDbFileInfo)(benchmark::State& state) {
     }
 }
 
+#ifdef EP_USE_MAGMA
+/*
+ * Benchmark for a bgfetch of one random item with KVStore::getMulti. The
+ * fixture writes key<i> at seqno i. The fourth argument reads the item by key
+ * (0) or by seqno (1). The fifth argument is a delay before each magma file
+ * read in microseconds. The OS page cache serves the reads, so the delay
+ * models a device read. A block cache hit does not read the file.
+ */
+BENCHMARK_DEFINE_F(KVStoreGetMultiBench, GetMulti)(benchmark::State& state) {
+    const bool bySeqno = state.range(3);
+    const std::chrono::microseconds delay{state.range(4)};
+
+    MockMagmaFileSystem fs;
+    if (delay.count() > 0) {
+        fs.wrapFile = [delay](std::unique_ptr<magma::File> file)
+                -> std::unique_ptr<magma::File> {
+            auto* base = file.get();
+            auto mock = std::make_unique<::testing::NiceMock<MockMagmaFile>>(
+                    std::move(file));
+            ON_CALL(*mock, Read)
+                    .WillByDefault([base, delay](int64_t offset,
+                                                 size_t len,
+                                                 char* dst,
+                                                 size_t* n) {
+                        const auto end =
+                                std::chrono::steady_clock::now() + delay;
+                        while (std::chrono::steady_clock::now() < end) {
+                        }
+
+                        return base->Read(offset, len, dst, n);
+                    });
+            return mock;
+        };
+    }
+    // open with empty cache
+    kvstore.reset();
+    kvstore = std::make_unique<MockMagmaKVStore>(
+            dynamic_cast<MagmaKVStoreConfig&>(*kvstoreConfig), fs);
+
+    std::mt19937 gen(0);
+    std::uniform_int_distribution<uint64_t> dist(1, numItems);
+    auto getStat = [this](std::string_view name) {
+        size_t value = 0;
+        kvstore->getStat(name, value);
+        return value;
+    };
+    const auto gets = getStat("magma_NGets");
+    const auto readIOs = getStat("magma_NReadIOsGet");
+
+    for (auto _ : state) {
+        const auto seqno = dist(gen);
+        const auto key = makeDiskDocKey("key" + std::to_string(seqno));
+        vb_bgfetch_queue_t queue;
+        queue[key].addBgFetch(std::make_unique<FrontEndBGFetchItem>(
+                nullptr,
+                ValueFilter::VALUES_DECOMPRESSED,
+                0,
+                bySeqno ? seqno : 0));
+        kvstore->getMulti(
+                vbid, queue, KVStoreIface::getDefaultCreateItemCallback());
+        if (queue[key].value.getStatus() != cb::engine_errc::success) {
+            state.SkipWithError("getMulti did not find the item");
+            break;
+        }
+    }
+
+    // GetBySeqno does not count in magma_NGets, but its reads count in
+    // magma_NReadIOsGet
+    state.counters["magma_gets_per_op"] = benchmark::Counter(
+            getStat("magma_NGets") - gets, benchmark::Counter::kAvgIterations);
+    state.counters["read_ios_per_op"] =
+            benchmark::Counter(getStat("magma_NReadIOsGet") - readIOs,
+                               benchmark::Counter::kAvgIterations);
+}
+#endif
+
 const int NUM_ITEMS = 100000;
 
 BENCHMARK_REGISTER_F(KVStoreBench, Scan)
@@ -212,3 +308,9 @@ BENCHMARK_REGISTER_F(KVStoreBench, GetAggrDbFileInfo)
         ->Args({NUM_ITEMS, MAGMA})
 #endif
         ;
+
+#ifdef EP_USE_MAGMA
+BENCHMARK_REGISTER_F(KVStoreGetMultiBench, GetMulti)
+        ->ArgNames({"items", "storage", "block_cache", "by_seqno", "delay_us"})
+        ->ArgsProduct({{NUM_ITEMS}, {MAGMA}, {0, 1}, {0, 1}, {0, 100}});
+#endif

@@ -19,8 +19,9 @@
 
 FrontEndBGFetchItem::FrontEndBGFetchItem(CookieIface* cookie,
                                          ValueFilter filter,
-                                         uint64_t token)
-    : BGFetchItem(cb::time::steady_clock::now(), token),
+                                         uint64_t token,
+                                         int64_t bySeqno)
+    : BGFetchItem(cb::time::steady_clock::now(), token, bySeqno),
       cookie(cookie),
       filter(filter) {
 }
@@ -93,4 +94,15 @@ ValueFilter vb_bgfetch_item_ctx_t::getValueFilter() const {
         overallFilter = std::max(overallFilter, request->getValueFilter());
     }
     return overallFilter;
+}
+
+int64_t vb_bgfetch_item_ctx_t::getBySeqno() const {
+    int64_t seqno = 0;
+    for (const auto& request : bgfetched_list) {
+        if (request->bySeqno == 0 || (seqno && request->bySeqno != seqno)) {
+            return 0;
+        }
+        seqno = request->bySeqno;
+    }
+    return seqno;
 }

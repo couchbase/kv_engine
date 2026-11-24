@@ -746,8 +746,9 @@ class NexusBGFetchItem : public BGFetchItem {
 public:
     explicit NexusBGFetchItem(cb::time::steady_clock::time_point initTime,
                               ValueFilter filter,
-                              uint64_t token)
-        : BGFetchItem(initTime, token), filter(filter) {
+                              uint64_t token,
+                              int64_t bySeqno)
+        : BGFetchItem(initTime, token, bySeqno), filter(filter) {
     }
 
     void complete(EventuallyPersistentEngine& engine,
@@ -784,7 +785,10 @@ void NexusKVStore::getMulti(Vbid vb,
 
         for (const auto& bgFetchItem : primaryCtx.getRequests()) {
             itr->second.addBgFetch(std::make_unique<NexusBGFetchItem>(
-                    bgFetchItem->initTime, bgFetchItem->getValueFilter(), 0));
+                    bgFetchItem->initTime,
+                    bgFetchItem->getValueFilter(),
+                    0,
+                    bgFetchItem->bySeqno));
         }
     }
 
@@ -810,8 +814,20 @@ void NexusKVStore::getMulti(Vbid vb,
             handleError(msg, vb);
         }
 
-        doPostGetChecks(
-                __func__, vb, key, value.value, secondaryItr->second.value);
+        const auto& primaryValue = value.value;
+        const auto& secondaryValue = secondaryItr->second.value;
+        if (primaryValue.getStatus() == cb::engine_errc::success &&
+            secondaryValue.getStatus() == cb::engine_errc::success &&
+            primaryValue.item->getBySeqno() !=
+                    secondaryValue.item->getBySeqno()) {
+            if (std::min(primaryValue.item->getBySeqno(),
+                         secondaryValue.item->getBySeqno()) ==
+                value.getBySeqno()) {
+                continue;
+            }
+        }
+
+        doPostGetChecks(__func__, vb, key, primaryValue, secondaryValue);
     }
 }
 

@@ -317,7 +317,7 @@ magma::Status MagmaMemoryTrackingProxy::GetSnapshot(
 }
 
 magma::Status MagmaMemoryTrackingProxy::GetDocs(
-        const magma::Magma::KVStoreID kvID,
+        magma::Magma::Snapshot& snapshot,
         magma::Operations<magma::Magma::GetOperation>& getOps,
         magma::Magma::GetDocCallback cb) {
     auto wrappedCallback = [&cb](magma::Status status,
@@ -330,7 +330,7 @@ magma::Status MagmaMemoryTrackingProxy::GetDocs(
     };
 
     cb::UseArenaMallocSecondaryDomain domainGuard;
-    return magma->GetDocs(kvID, getOps, wrappedCallback);
+    return magma->GetDocs(snapshot, getOps, wrappedCallback);
 }
 void MagmaMemoryTrackingProxy::executeOnKVStoreList(
         std::function<void(const std::vector<magma::Magma::KVStoreID>&)>

@@ -14,15 +14,18 @@
  */
 
 #include "benchmark_memory_tracker.h"
+#include "bgfetcher.h"
 #include "checkpoint.h"
 #include "checkpoint_manager.h"
 #include "checkpoint_types.h"
 #include "engine_fixture.h"
+#include "ep_vb.h"
 #include "item.h"
 #include "kv_bucket.h"
 #include "stored_value_factories.h"
 #include "vbucket.h"
 
+#include "../tests/mock/mock_global_task.h"
 #include "../tests/module_tests/checkpoint_utils.h"
 #include "../tests/module_tests/thread_gate.h"
 
@@ -67,7 +70,7 @@ protected:
         varConfig = "backend=" + to_string(store) +
                     // A number of benchmarks require more than the default
                     // 100MB bucket quota - bump to ~1.5GB.
-                    ";max_size=2000000000";
+                    ";max_size=2000000000" + extraConfig;
         EngineFixture::SetUp(state);
         if (state.thread_index() == 0) {
             engine->getKVBucket()->setVBucketState(Vbid(0),
@@ -86,6 +89,16 @@ protected:
     }
 
     Store store;
+
+    std::string extraConfig;
+};
+
+class BgFetchVBucketBench : public VBucketBench {
+protected:
+    void SetUp(const benchmark::State& state) override {
+        extraConfig = ";max_num_bgfetchers=1;magma_sync_every_batch=true";
+        VBucketBench::SetUp(state);
+    }
 };
 
 /**
@@ -311,6 +324,78 @@ BENCHMARK_DEFINE_F(VBucketBench, CreateDeleteStoredValue)
         benchmark::DoNotOptimize(item);
         auto sv = (*factory)(item, nullptr);
         benchmark::DoNotOptimize(sv);
+    }
+}
+
+BENCHMARK_DEFINE_F(BgFetchVBucketBench,
+                   GetNonResident)(benchmark::State& state) {
+    const size_t numItems = 100000;
+    const auto residentPercent = state.range(1);
+    auto& bucket = *engine->getKVBucket();
+    const char* msg = nullptr;
+
+    std::vector<StoredDocKey> keys;
+    keys.reserve(numItems);
+    const std::string value(100, 'x');
+    for (size_t i = 0; i < numItems; ++i) {
+        auto item = make_item(vbid, "key" + std::to_string(i), value);
+        ASSERT_EQ(cb::engine_errc::success, bucket.set(item, cookie));
+        keys.emplace_back(item.getKey());
+    }
+    flushAllItems(vbid);
+    // No HashTableResizer task runs here
+    bucket.getVBucket(vbid)->ht.resizeInOneStep();
+    for (size_t i = 0; i < numItems * (100 - residentPercent) / 100; ++i) {
+        ASSERT_EQ(cb::engine_errc::success,
+                  bucket.evictKey(keys[i], vbid, &msg));
+    }
+
+    auto& bgFetcher =
+            dynamic_cast<EPVBucket&>(*bucket.getVBucket(vbid)).getBgFetcher(0);
+    MockGlobalTask task(engine->getTaskable(), TaskId::MultiBGFetcherTask);
+    auto& kvstore = *bucket.getRWUnderlying(vbid);
+    auto getStat = [&kvstore](std::string_view name) {
+        size_t stat = 0;
+        kvstore.getStat(name, stat);
+        return stat;
+    };
+    const auto gets = getStat("magma_NGets");
+    const auto readIOs = getStat("magma_NReadIOsGet");
+
+    std::mt19937 gen(0);
+    std::uniform_int_distribution<size_t> dist(0, numItems - 1);
+    size_t bgFetches = 0;
+    for (auto _ : state) {
+        const auto& key = keys[dist(gen)];
+        const auto start = std::chrono::steady_clock::now();
+        auto gv = bucket.get(key, vbid, cookie, QUEUE_BG_FETCH);
+        const bool bgFetched = gv.getStatus() == cb::engine_errc::would_block;
+        if (bgFetched) {
+            bgFetcher.run(&task);
+            gv = bucket.get(key, vbid, cookie, QUEUE_BG_FETCH);
+        }
+        state.SetIterationTime(std::chrono::duration<double>(
+                                       std::chrono::steady_clock::now() - start)
+                                       .count());
+        if (gv.getStatus() != cb::engine_errc::success) {
+            state.SkipWithError("GET failed");
+            break;
+        }
+        if (bgFetched) {
+            ++bgFetches;
+            bucket.evictKey(key, vbid, &msg);
+        }
+    }
+
+    state.counters["bgfetch_ratio"] =
+            benchmark::Counter(bgFetches, benchmark::Counter::kAvgIterations);
+    if (bgFetches) {
+        // GetBySeqno does not count in magma_NGets, but its reads count in
+        // magma_NReadIOsGet
+        state.counters["magma_gets_per_bgfetch"] =
+                double(getStat("magma_NGets") - gets) / bgFetches;
+        state.counters["read_ios_per_bgfetch"] =
+                double(getStat("magma_NReadIOsGet") - readIOs) / bgFetches;
     }
 }
 
@@ -670,6 +755,15 @@ static void FlushArguments(benchmark::internal::Benchmark* b) {
 
 BENCHMARK_REGISTER_F(MemTrackingVBucketBench, FlushVBucket)
         ->Apply(FlushArguments);
+
+#ifdef EP_USE_MAGMA
+BENCHMARK_REGISTER_F(BgFetchVBucketBench, GetNonResident)
+        ->ArgNames({"store", "resident_pct"})
+        ->ArgsProduct({{std::underlying_type_t<Store>(Store::Magma)},
+                       {100, 50, 20, 5, 1}})
+        ->Iterations(100000)
+        ->UseManualTime();
+#endif
 
 // The following benchs aim to show the asymptotic behaviour of the specific
 // function under test. In particular, we want to show that functions are

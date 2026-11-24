@@ -224,12 +224,20 @@ cb::engine_errc EPVBucket::completeBGFetchForSingleItem(
             //    (non-residency checked above)
             // 3) The cas of the stored value is equal to that of the
             //    fetch token
+            // 4) For a non-temp item, the fetched item has the seqno of the
+            //    stored value. The KVStore can read an old version by
+            //    seqno, and a setWithMeta can change the seqno but keep
+            //    the cas
             // This ensures that we only "complete" bg fetches if this
             // is still the most recent version of the key. If we did
             // not, we'd potentially fetch old values back into the
             // HashTable.
             if (v->getCas() == fetched_item.token) {
                 if (status == cb::engine_errc::success) {
+                    if (!v->isTempItem() &&
+                        (v->getBySeqno() != fetchedValue->getBySeqno())) {
+                        return status;
+                    }
                     ht.unlocked_restoreValue(res.lock, *fetchedValue, *v);
                     if (!v->isResident()) {
                         std::stringstream ss;
@@ -830,6 +838,7 @@ cb::engine_errc EPVBucket::bgFetch(HashTable::HashBucketLock&& hbl,
                                    EventuallyPersistentEngine& engine,
                                    const bool isMeta) {
     auto token = v.getCas();
+    const int64_t bySeqno = v.isTempItem() ? 0 : v.getBySeqno();
     // We unlock the hbl here as queueBGFetchItem will take a vBucket wide lock
     // and we don't want need this lock anymore.
     hbl.getHTLock().unlock();
@@ -850,10 +859,11 @@ cb::engine_errc EPVBucket::bgFetch(HashTable::HashBucketLock&& hbl,
             isMeta ? ValueFilter::KEYS_ONLY
                    : dynamic_cast<EPBucket&>(*bucket)
                              .getValueFilterForCompressionMode(cookie);
-    size_t bgfetch_size = queueBGFetchItem(
-            key,
-            std::make_unique<FrontEndBGFetchItem>(cookie, filter, token),
-            getBgFetcher(token));
+    size_t bgfetch_size =
+            queueBGFetchItem(key,
+                             std::make_unique<FrontEndBGFetchItem>(
+                                     cookie, filter, token, bySeqno),
+                             getBgFetcher(token));
     EP_LOG_DEBUG("Queued a background fetch, now at {}",
                  uint64_t(bgfetch_size));
     return cb::engine_errc::would_block;

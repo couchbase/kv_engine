@@ -1386,20 +1386,6 @@ using GetOperations = magma::OperationsList<Magma::GetOperation>;
 void MagmaKVStore::getMulti(Vbid vbid,
                             vb_bgfetch_queue_t& itms,
                             CreateItemCB createItemCb) const {
-    // Convert the vb_bgfetch_queue_t (which is a std::unordered_map
-    // under the covers) to a vector of GetOperations.
-    // Note: We can't pass vb_bgfetch_queue_t to GetDocs because GetDocs
-    // requires a list type which can be broken up for use by coroutines
-    // and a std::map doesn't support a numeric 'at' index.
-    GetOperations getOps;
-    for (auto& it : itms) {
-        auto& key = it.first;
-        getOps.Add(Magma::GetOperation(
-                {reinterpret_cast<const char*>(key.data()), key.size()},
-                &it.second,
-                it.second.getValueFilter() != ValueFilter::KEYS_ONLY));
-    }
-
     auto cb = [this, &vbid, &createItemCb](Status status,
                                            const Magma::GetOperation& op,
                                            const Slice& metaSlice,
@@ -1451,7 +1437,48 @@ void MagmaKVStore::getMulti(Vbid vbid,
         }
     };
 
-    auto status = magma->GetDocs(vbid.get(), getOps, cb);
+    // Convert the vb_bgfetch_queue_t (which is a std::unordered_map
+    // under the covers) to a vector of GetOperations.
+    // Note: We can't pass vb_bgfetch_queue_t to GetDocs because GetDocs
+    // requires a list type which can be broken up for use by coroutines
+    // and a std::map doesn't support a numeric 'at' index.
+    DomainAwareUniquePtr<Magma::Snapshot> snapshot;
+    if (auto status = magma->GetSnapshot(vbid.get(), snapshot); !status) {
+        logger->warn("MagmaKVStore::getMulti::GetSnapshot {} failed. Status:{}",
+                     vbid,
+                     status.String());
+        return;
+    }
+
+    GetOperations getOps;
+    for (auto& [key, ctx] : itms) {
+        Magma::GetOperation op(
+                {reinterpret_cast<const char*>(key.data()), key.size()},
+                &ctx,
+                ctx.getValueFilter() != ValueFilter::KEYS_ONLY);
+
+        const auto seqno = op.FetchValue ? ctx.getBySeqno() : 0;
+        if (seqno) {
+            auto [status, docKey, meta, value] =
+                    magma->GetBySeqno(*snapshot, seqno);
+            if (!status) {
+                logger->warn(
+                        "MagmaKVStore::getMulti::GetBySeqno {} seqno:{} "
+                        "failed, reading by key. Status:{}",
+                        vbid,
+                        seqno,
+                        status.String());
+            }
+            // After a rollback the seqno can hold a different key
+            if (status.IsOkDocFound() && Slice(*docKey) == op.Key) {
+                cb(status, op, *meta, *value);
+                continue;
+            }
+        }
+        getOps.Add(op);
+    }
+
+    auto status = magma->GetDocs(*snapshot, getOps, cb);
     if (!status) {
         logger->warn("MagmaKVStore::getMulti::GetDocs {} failed. Status:{}",
                      vbid,

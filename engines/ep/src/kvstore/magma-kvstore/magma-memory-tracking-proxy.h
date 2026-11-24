@@ -162,7 +162,7 @@ public:
     magma::Status GetSnapshot(
             const magma::Magma::KVStoreID kvID,
             DomainAwareUniquePtr<magma::Magma::Snapshot>& snap);
-    magma::Status GetDocs(const magma::Magma::KVStoreID kvID,
+    magma::Status GetDocs(magma::Magma::Snapshot& snapshot,
                           magma::Operations<magma::Magma::GetOperation>& getOps,
                           magma::Magma::GetDocCallback cb);
 
