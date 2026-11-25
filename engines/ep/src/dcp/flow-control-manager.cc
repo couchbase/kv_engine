@@ -15,6 +15,8 @@
 #include "dcp/consumer.h"
 #include "ep_engine.h"
 
+#include <limits>
+
 DcpFlowControlManager::DcpFlowControlManager(
         const EventuallyPersistentEngine& engine)
     : engine(engine) {
@@ -30,10 +32,12 @@ void DcpFlowControlManager::updateConsumersBufferSize(
     }
 
     // Compute new per-consumer buffer size and resize buffer of all existing
-    // consumers
+    // consumers, producer stores connection_buffer_size in a uint32_t, so cap
+    // to UINT32_MAX
     const auto bucketQuota = engine.getEpStats().getMaxDataSize();
-    const size_t bufferSize =
-            (dcpConsumerBufferRatio * bucketQuota) / numConsumers;
+    const size_t bufferSize = std::min(
+            size_t((dcpConsumerBufferRatio * bucketQuota) / numConsumers),
+            size_t{std::numeric_limits<uint32_t>::max()});
     for (auto* c : consumers) {
         c->setFlowControlBufSize(bufferSize);
     }

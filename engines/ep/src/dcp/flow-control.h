@@ -57,6 +57,14 @@ public:
         return enabled;
     }
 
+    /**
+     * Check if the opaque belongs to the connection_buffer_size control
+     * most recently sent to the producer.
+     */
+    bool isBufferSizeControlOpaque(uint32_t opaque) const {
+        return opaque != 0 && opaque == bufferSizeControlOpaque.load();
+    }
+
 private:
     /**
      * Returns the number of bytes above which we send a buffer acknowledgement.
@@ -118,4 +126,8 @@ private:
     // regardless of whether dcp_consumer_flow_control_ack_ratio has kicked-in
     // or not
     const std::chrono::seconds ackSeconds;
+
+    /// Opaque of the last connection_buffer_size control sent to the
+    /// producer (0 if none has been sent)
+    std::atomic<uint32_t> bufferSizeControlOpaque{0};
 };

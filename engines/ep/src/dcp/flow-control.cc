@@ -17,6 +17,8 @@
 #include "ep_time.h"
 #include "objectregistry.h"
 
+#include <gsl/gsl-lite.hpp>
+
 FlowControl::FlowControl(EventuallyPersistentEngine& engine,
                          DcpConsumer& consumer)
     : consumerConn(consumer),
@@ -55,8 +57,14 @@ cb::engine_errc FlowControl::handleFlowCtl(
             const auto bufferSize = lockedBuffer->getSize();
             lockedBuffer.unlock();
 
+            // Remember the opaque so DcpConsumer::handleResponse can
+            // disconnect if the producer rejects the buffer size
+            const auto opaque = gsl::narrow_cast<uint32_t>(
+                    consumerConn.incrOpaqueCounter());
+            bufferSizeControlOpaque.store(opaque);
+
             NonBucketAllocationGuard guard;
-            return producers.control(consumerConn.incrOpaqueCounter(),
+            return producers.control(opaque,
                                      consumerConn.getControlMsgKey(),
                                      std::to_string(bufferSize));
         }

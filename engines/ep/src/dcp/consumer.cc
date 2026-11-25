@@ -1077,6 +1077,20 @@ bool DcpConsumer::handleResponse(const cb::mcbp::Response& response) {
         // pre-6.5 Producer sends EINVAL as it does not recognize the Sync
         // Replication negotiation-key.
         const auto opaque = response.getOpaque();
+        if (flowControl.isBufferSizeControlOpaque(opaque)) {
+            // Running on if the producer rejected the buffer size means
+            // replicating without flow control at the producer, which counts
+            // the bytes it sends but drops our acks. Disconnect instead.
+            if (response.getStatus() != cb::mcbp::Status::Success) {
+                logger->error(
+                        "Got non-success status {} for DcpControl(\"{}\") - "
+                        "disconnecting",
+                        response.getStatus(),
+                        connBufferCtrlMsg);
+                return false;
+            }
+            return true;
+        }
         if (opaque == syncReplNegotiation.opaque) {
             syncReplNegotiation.state =
                     BlockingDcpControlNegotiation::State::Completed;
