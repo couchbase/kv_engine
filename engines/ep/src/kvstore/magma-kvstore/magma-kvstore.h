@@ -770,6 +770,8 @@ protected:
         LocalDbReqs localDbReqs;
         /// true if dropped collection data remains after the update
         bool droppedDataExists{false};
+        /// The counted items of the erase seqnos which the update removes
+        uint64_t erasedItemCount{0};
     };
 
     /**

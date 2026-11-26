@@ -16,6 +16,7 @@
 #include "../mock/mock_synchronous_ep_engine.h"
 #include "checkpoint_manager.h"
 #include "kvstore/magma-kvstore/magma-kvstore_config.h"
+#include "kvstore/storage_common/storage_common/local_doc_constants.h"
 #include "kvstore_test.h"
 #include "programs/engine_testapp/mock_cookie.h"
 #include "tests/module_tests/collections/collections_test_helpers.h"
@@ -861,6 +862,243 @@ TEST_P(STParamMagmaBucketTest, FailCompactKVStoreCall) {
 }
 
 /**
+ * MB-74599: The items of a dropped collection remain in the magma doc count
+ * (the vbucket item count for full eviction) until the purge. Their count is
+ * stored with the drop's erase seqno (no per-collection count is stored), so
+ * is kept by a warmup before the purge, and the purge removes it.
+ */
+TEST_P(STParamMagmaBucketTest, DroppedItemsCountedUntilPurged) {
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+
+    CollectionsManifest cm;
+    setCollections(cookie, cm.add(CollectionEntry::fruit));
+    setCollections(cookie, cm.add(CollectionEntry::meat));
+    flushVBucketToDiskIfPersistent(vbid, 2);
+    ASSERT_TRUE(store_items(
+            3, vbid, StoredDocKey{"f", CollectionEntry::fruit}, "value"));
+    ASSERT_TRUE(store_items(
+            2, vbid, StoredDocKey{"m", CollectionEntry::meat}, "value"));
+    flushVBucketToDiskIfPersistent(vbid, 5);
+
+    auto vb = store->getVBucket(vbid);
+    ASSERT_EQ(5, vb->getNumTotalItems());
+
+    setCollections(cookie, cm.remove(CollectionEntry::meat));
+    flushVBucketToDiskIfPersistent(vbid, 1);
+    const auto dropSeqno = uint64_t(vb->getHighSeqno());
+
+    auto checkCounts = [this, dropSeqno](size_t meatItems) {
+        auto& magmaKVStore =
+                dynamic_cast<MagmaKVStore&>(*store->getRWUnderlying(vbid));
+        // +1 for the fruit system event
+        EXPECT_EQ(4 + meatItems, magmaKVStore.getItemCount(vbid));
+        EXPECT_EQ(3 + meatItems, store->getVBucket(vbid)->getNumTotalItems());
+        auto [status, count] = magmaKVStore.getDroppedCollectionItemCount(
+                vbid, CollectionEntry::meat);
+        EXPECT_EQ(0, count);
+        const auto eraseSeqnos = magmaKVStore.getEraseSeqnos(vbid);
+        ASSERT_TRUE(eraseSeqnos);
+        EXPECT_EQ(meatItems, eraseSeqnos->getItemCountUpTo(dropSeqno));
+    };
+    checkCounts(2);
+    ASSERT_TRUE(store->getVBucket(vbid)->getManifest().isDropInProgress());
+
+    // Warmup before the purge
+    vb.reset();
+    resetEngineAndWarmup();
+    checkCounts(2);
+    ASSERT_TRUE(store->getVBucket(vbid)->getManifest().isDropInProgress());
+
+    runCollectionsEraser(vbid);
+    checkCounts(0);
+    EXPECT_FALSE(store->getVBucket(vbid)->getManifest().isDropInProgress());
+    EXPECT_EQ(2, engine->getEpStats().compactionCollectionItemsPurged);
+}
+
+/**
+ * A drop flushed whilst the compaction completion callback runs may merge the
+ * erase seqno being purged into its own (collections_max_erase_seqnos), which
+ * then holds the purged count. The callback removed the purged items from the
+ * vbucket count, they must be returned, the merged seqno's purge removes them.
+ */
+TEST_P(STParamMagmaBucketTest, EraseSeqnoMergedDuringCompletionKeepsCount) {
+    engine->getConfiguration().setCollectionsMaxEraseSeqnos(1);
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+
+    CollectionsManifest cm;
+    setCollections(cookie, cm.add(CollectionEntry::fruit));
+    setCollections(cookie, cm.add(CollectionEntry::meat));
+    flushVBucketToDiskIfPersistent(vbid, 2);
+    ASSERT_TRUE(store_items(
+            3, vbid, StoredDocKey{"f", CollectionEntry::fruit}, "value"));
+    ASSERT_TRUE(store_items(
+            2, vbid, StoredDocKey{"m", CollectionEntry::meat}, "value"));
+    flushVBucketToDiskIfPersistent(vbid, 5);
+
+    setCollections(cookie, cm.remove(CollectionEntry::meat));
+    flushVBucketToDiskIfPersistent(vbid, 1);
+    auto vb = store->getVBucket(vbid);
+    ASSERT_EQ(5, vb->getNumTotalItems());
+
+    // Whilst the purge of meat completes, drop and flush fruit, merging the
+    // erase seqno of meat into that of fruit
+    auto& mockEPBucket = dynamic_cast<MockEPBucket&>(*store);
+    mockEPBucket.setPostCompactionCompletionHook([&]() {
+        setCollections(cookie, cm.remove(CollectionEntry::fruit));
+        flushVBucketToDiskIfPersistent(vbid, 1);
+    });
+    runCompaction(vbid);
+
+    auto* kvstore = store->getRWUnderlying(vbid);
+    const auto eraseSeqnos = kvstore->getEraseSeqnos(vbid);
+    ASSERT_TRUE(eraseSeqnos);
+    EXPECT_EQ((std::vector<Collections::KVStore::EraseSeqnos::Entry>{
+                      {.seqno = uint64_t(vb->getHighSeqno()), .itemCount = 5}}),
+              eraseSeqnos->getEntries());
+    EXPECT_EQ(5, vb->getNumTotalItems());
+    EXPECT_EQ(5, kvstore->getItemCount(vbid));
+
+    mockEPBucket.setPostCompactionCompletionHook([]() {});
+    runCompaction(vbid);
+    EXPECT_EQ(0, vb->getNumTotalItems());
+    EXPECT_EQ(0, kvstore->getItemCount(vbid));
+}
+
+/**
+ * A dropped list written before the erase seqno existed has none stored. When
+ * a drop makes that list exceed the limit the list is abandoned and the erase
+ * seqnos of its drops are stored, along with the drop of this batch. The item
+ * count of this batch's drop must be stored once.
+ */
+TEST_P(STParamMagmaBucketTest, DroppedItemCountStoredOnceWhenListAbandoned) {
+    replaceMagmaKVStore();
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+
+    CollectionsManifest cm;
+    setCollections(cookie, cm.add(CollectionEntry::fruit));
+    setCollections(cookie, cm.add(CollectionEntry::meat));
+    flushVBucketToDiskIfPersistent(vbid, 2);
+    ASSERT_TRUE(store_items(
+            3, vbid, StoredDocKey{"f", CollectionEntry::fruit}, "value"));
+    ASSERT_TRUE(store_items(
+            2, vbid, StoredDocKey{"m", CollectionEntry::meat}, "value"));
+    flushVBucketToDiskIfPersistent(vbid, 5);
+
+    auto vb = store->getVBucket(vbid);
+    setCollections(cookie, cm.remove(CollectionEntry::meat));
+    flushVBucketToDiskIfPersistent(vbid, 1);
+
+    // Leave the dropped list as an earlier version wrote it, with no erase
+    // seqno (the item count of meat is lost with it)
+    auto& magmaKVStore =
+            static_cast<MockMagmaKVStore&>(*store->getRWUnderlying(vbid));
+    ASSERT_TRUE(
+            magmaKVStore
+                    .deleteLocalDoc(vbid, LocalDocKey::collectionsEraseSeqno)
+                    .IsOK());
+    auto eraseSeqnos = magmaKVStore.getEraseSeqnos(vbid);
+    ASSERT_TRUE(eraseSeqnos);
+    ASSERT_TRUE(eraseSeqnos->empty());
+
+    // The drop of fruit exceeds the limit, the list is abandoned
+    engine->getConfiguration().setCollectionsMaxDroppedListSize(1);
+    setCollections(cookie, cm.remove(CollectionEntry::fruit));
+    flushVBucketToDiskIfPersistent(vbid, 1);
+    const auto dropSeqno = uint64_t(vb->getHighSeqno());
+    auto droppedRead = magmaKVStore.getDroppedCollections(vbid);
+    ASSERT_TRUE(droppedRead);
+    ASSERT_TRUE(droppedRead->empty());
+
+    eraseSeqnos = magmaKVStore.getEraseSeqnos(vbid);
+    ASSERT_TRUE(eraseSeqnos);
+    EXPECT_EQ(dropSeqno, eraseSeqnos->getEraseSeqno());
+    EXPECT_EQ(3, eraseSeqnos->getItemCountUpTo(dropSeqno));
+
+    // The purge removes fruit's 3 items (meat's count was deleted above)
+    runCollectionsEraser(vbid);
+    EXPECT_EQ(2, vb->getNumTotalItems());
+}
+
+/**
+ * A collection flush and then a drop of the collection in one flush batch. The
+ * items of the collection must be counted by an erase seqno of the batch.
+ */
+TEST_P(STParamMagmaBucketTest, DroppedItemsCountedForFlushAndDropInOneBatch) {
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+
+    CollectionsManifest cm;
+    setCollections(cookie, cm.add(CollectionEntry::fruit));
+    flushVBucketToDiskIfPersistent(vbid, 1);
+    ASSERT_TRUE(store_items(
+            3, vbid, StoredDocKey{"f", CollectionEntry::fruit}, "value"));
+    flushVBucketToDiskIfPersistent(vbid, 3);
+
+    auto vb = store->getVBucket(vbid);
+    ASSERT_EQ(3, vb->getNumTotalItems());
+
+    setCollections(cookie, cm.flush(CollectionEntry::fruit));
+    vb->checkpointManager->createNewCheckpoint();
+    setCollections(cookie, cm.remove(CollectionEntry::fruit));
+    flushVBucketToDiskIfPersistent(vbid, 1);
+
+    auto& magmaKVStore =
+            dynamic_cast<MagmaKVStore&>(*store->getRWUnderlying(vbid));
+    const auto eraseSeqnos = magmaKVStore.getEraseSeqnos(vbid);
+    ASSERT_TRUE(eraseSeqnos);
+    EXPECT_EQ(3, eraseSeqnos->getItemCountUpTo(uint64_t(vb->getHighSeqno())));
+
+    runCollectionsEraser(vbid);
+    EXPECT_EQ(0, vb->getNumTotalItems());
+    EXPECT_EQ(0, magmaKVStore.getItemCount(vbid));
+}
+
+/**
+ * The item count of a dropped collection is read from its stats when the drop
+ * is flushed. A failure of that read must fail the flush, the count stored
+ * with the erase seqno would otherwise be 0 and the items would never be
+ * removed from the document count.
+ */
+TEST_P(STParamMagmaBucketTest, DropFlushFailsIfCollectionStatsReadFails) {
+    replaceMagmaKVStore();
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+
+    CollectionsManifest cm;
+    setCollections(cookie, cm.add(CollectionEntry::meat));
+    flushVBucketToDiskIfPersistent(vbid, 1);
+    ASSERT_TRUE(store_items(
+            2, vbid, StoredDocKey{"m", CollectionEntry::meat}, "value"));
+    flushVBucketToDiskIfPersistent(vbid, 2);
+
+    auto vb = store->getVBucket(vbid);
+    setCollections(cookie, cm.remove(CollectionEntry::meat));
+
+    auto& magmaKVStore =
+            static_cast<MockMagmaKVStore&>(*store->getRWUnderlying(vbid));
+    const auto statsKey =
+            magmaKVStore.getCollectionsStatsKey(CollectionEntry::meat);
+    magmaKVStore.setReadLocalDocStatusHook(
+            [&statsKey](std::string_view docKey, magma::Status& status) {
+                if (docKey == statsKey) {
+                    status = magma::Status(magma::Status::Internal, "Internal");
+                }
+            });
+    auto& epBucket = dynamic_cast<EPBucket&>(*store);
+    EXPECT_EQ(EPBucket::FlushResult(EPBucket::MoreAvailable::Yes, 0),
+              epBucket.flushVBucket(vbid));
+
+    // The flush succeeds once the stats can be read, and stores the count
+    magmaKVStore.setReadLocalDocStatusHook(
+            [](std::string_view, magma::Status&) {});
+    flushVBucketToDiskIfPersistent(vbid, 1);
+    const auto eraseSeqnos = magmaKVStore.getEraseSeqnos(vbid);
+    ASSERT_TRUE(eraseSeqnos);
+    EXPECT_EQ(2, eraseSeqnos->getItemCountUpTo(uint64_t(vb->getHighSeqno())));
+
+    runCollectionsEraser(vbid);
+    EXPECT_EQ(0, vb->getNumTotalItems());
+}
+
+/**
  * Implicit (magma driven) compaction has no completion callback, so the purge
  * counts it accumulates are only reported from ~MagmaCompactionCB. Check they
  * reach the bucket level counter.
@@ -1162,9 +1400,13 @@ TEST_P(STParamMagmaBucketTest, UpdateDroppCollStatAfterReadBeforeCompact) {
     flushVBucketToDiskIfPersistent(vbid, 1);
     EXPECT_EQ(1, magmaKVStore.getItemCount(vbid));
 
+    // The count is stored with the drop's erase seqno, not per collection
     std::tie(status, count) = magmaKVStore.getDroppedCollectionItemCount(
             vbid, CollectionEntry::fruit);
-    EXPECT_EQ(1, count);
+    EXPECT_EQ(0, count);
+    auto eraseSeqnos = magmaKVStore.getEraseSeqnos(vbid);
+    ASSERT_TRUE(eraseSeqnos);
+    EXPECT_EQ(1, eraseSeqnos->getItemCountUpTo(vb->getHighSeqno()));
 
     magmaKVStore.setPreCompactKVStoreHook([]() {});
     runCompaction(vbid);

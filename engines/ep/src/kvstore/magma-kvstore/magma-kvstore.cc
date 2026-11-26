@@ -3038,6 +3038,7 @@ std::pair<Status, std::string> MagmaKVStore::processReadLocalDocResult(
 std::pair<Status, std::string> MagmaKVStore::readLocalDoc(
         Vbid vbid, const Slice& keySlice) const {
     auto [status, value] = magma->GetLocal(vbid.get(), keySlice);
+    readLocalDocStatusHook({keySlice.Data(), keySlice.Len()}, status);
     return processReadLocalDocResult(status, vbid, keySlice, *value);
 }
 
@@ -3534,6 +3535,7 @@ CompactDBStatus MagmaKVStore::compactDBInternal(
     // tests flush from within the callback). So the metadata is read again
     // under the lock below, before it is written.
     const bool eraseSeqnoPurged = compactionStatus == CompactDBStatus::Success;
+    uint64_t erasedItemCount = 0;
     {
         std::lock_guard<std::unique_lock<std::mutex>> guard(vbLock);
         const auto update = makePurgedCollectionsUpdate(
@@ -3543,6 +3545,9 @@ CompactDBStatus MagmaKVStore::compactDBInternal(
         }
         ctx->eraserContext->setOnDiskDroppedDataExists(
                 update->droppedDataExists);
+        // The completionCallback removes these from the vbucket item count
+        erasedItemCount = update->erasedItemCount;
+        ctx->stats.collectionsItemsPurged += erasedItemCount;
     }
 
     // Make our completion callback before writing the new file. We should
@@ -3576,6 +3581,24 @@ CompactDBStatus MagmaKVStore::compactDBInternal(
         ctx->getVBucket()->getManifest().setDropInProgress(true);
     }
 
+    // A flush since the completionCallback may have merged an erased seqno
+    // into a greater one (which now holds its count), those items remain
+    // counted until that seqno is removed.
+    if (update->erasedItemCount != erasedItemCount) {
+        Expects(update->erasedItemCount < erasedItemCount);
+        const auto retained = erasedItemCount - update->erasedItemCount;
+        logger->infoWithContext(
+                "MagmaKVStore::compactDBInternal erased items remain counted "
+                "by a merged erase seqno",
+                {{"vb", vbid},
+                 {"erased", update->erasedItemCount},
+                 {"retained", retained}});
+        if (ctx->completionCallback) {
+            ctx->getVBucket()->incrNumTotalItems(retained);
+        }
+        ctx->stats.collectionsItemsPurged -= retained;
+    }
+
     // Update the dbStats together with the collections metadata, to ensure
     // that we will not persist an inconsistent state.
     MagmaDbStats dbStatsDelta;
@@ -3594,6 +3617,8 @@ CompactDBStatus MagmaKVStore::compactDBInternal(
     // erased collection event counted until erased is subtracted once.
     dbStatsDelta.docCount -=
             static_cast<int64_t>(erasedCollectionEvents.rlock()->size());
+    // The items of the removed erase seqnos are no longer counted
+    dbStatsDelta.docCount -= static_cast<int64_t>(update->erasedItemCount);
 
     if (!update->localDbReqs.empty() ||
         !dbStatsDelta.droppedCollectionCounts.empty() ||
@@ -3701,7 +3726,10 @@ MagmaKVStore::makePurgedCollectionsUpdate(
 
     // The erase seqnos at or below the compacted erase seqno were purged, any
     // others are of drops flushed since
+    const auto erasedItemCount =
+            eraseSeqnos.getItemCountUpTo(eraser.getMaxEraseSeqno());
     if (eraseSeqnoPurged && eraseSeqnos.removeUpTo(eraser.getMaxEraseSeqno())) {
+        update.erasedItemCount = erasedItemCount;
         if (eraseSeqnos.empty()) {
             update.localDbReqs.emplace_back(MagmaLocalReq::makeDeleted(
                     LocalDocKey::collectionsEraseSeqno));
@@ -4202,12 +4230,11 @@ magma::Status MagmaKVStore::updateDroppedCollections(
         LocalDbReqs& localDbReqs,
         Collections::VB::Flush& collectionsFlush,
         MagmaDbStats& dbStats) {
-    // For couchstore we would drop the collections stats local doc here but
-    // magma can visit old keys (during the collection erasure compaction) and
-    // we can't work out if they are the latest or not. To track the document
-    // count correctly we need to keep the stats doc around until the collection
-    // erasure compaction runs which will then delete the doc when it has
-    // processed the collection.
+    // Magma can visit old keys (during the collection erasure compaction) and
+    // we can't work out if they are the latest or not, so compaction cannot
+    // count what it erases. The count of a dropped collection's items is
+    // stored with the erase seqno of its drop, compaction removes that count
+    // from the document count when it removes the erase seqno.
     const auto droppedRead = getDroppedCollections(vbid);
     const bool status = droppedRead.has_value();
     if (!status) {
@@ -4231,9 +4258,12 @@ magma::Status MagmaKVStore::updateDroppedCollections(
         droppedStats.insert(cid);
     }
 
+    // The item count of each drop (and collection flush) of this batch, by
+    // erase seqno
+    std::unordered_map<uint64_t, uint64_t> itemCountByEraseSeqno;
     for (auto cid : droppedStats) {
         auto droppedInBatch = flushDroppedCollections.contains(cid);
-        auto droppedDelta = 0;
+        int64_t droppedDelta = 0;
 
         // Step 1) Read the current alive stats on disk, we'll add them to
         // the dropped stats delta as the collection is now gone, provided we
@@ -4242,18 +4272,28 @@ magma::Status MagmaKVStore::updateDroppedCollections(
         // this in the original drop
         if (droppedInBatch) {
             auto [getStatus, currentAliveStats] = getCollectionStats(vbid, cid);
-            if (status) {
-                droppedDelta += currentAliveStats.itemCount;
+            if (getStatus == GetCollectionStatsStatus::Failed) {
+                // Without it the item count stored with the erase seqno is 0,
+                // the items would never be removed from the document count
+                return {Status::Code::Invalid,
+                        "Failed to get collection stats"};
             }
+            droppedDelta += currentAliveStats.itemCount;
         }
 
         // Step 2) Add the dropped stats from FlushAccounting
         auto droppedInFlush = collectionsFlush.getDroppedStats(cid);
         droppedDelta += droppedInFlush.getItemCount();
 
-        // Step 4) Update the statsdelta
-        dbStats.droppedCollectionCounts[static_cast<uint32_t>(cid)] =
-                droppedDelta;
+        // Step 4) The items remain counted until compaction erases them,
+        // their item count is stored with the erase seqno of the drop (or
+        // flush) in this batch. Stats of a generation dropped by an earlier
+        // batch need nothing, its items are counted by that drop's erase seqno.
+        if (droppedDelta > 0) {
+            if (const auto seqno = collectionsFlush.getDropOrFlushSeqno(cid)) {
+                itemCountByEraseSeqno[*seqno] += droppedDelta;
+            }
+        }
 
         // Step 5) Delete the latest alive stats if the collection wasn't
         // resurrected, we don't need them anymore
@@ -4288,9 +4328,18 @@ magma::Status MagmaKVStore::updateDroppedCollections(
         break;
     }
 
-    if (!update.eraseSeqnos.empty()) {
-        storedEraseSeqnos.add(update.eraseSeqnos,
-                              configuration.getMaxEraseSeqnos());
+    // A drop without an erase seqno is empty, it has no items to count
+    std::vector<Collections::KVStore::EraseSeqnos::Entry> eraseEntries;
+    for (const auto seqno : update.eraseSeqnos) {
+        const auto itr = itemCountByEraseSeqno.find(seqno);
+        eraseEntries.push_back({.seqno = seqno,
+                                .itemCount = itr == itemCountByEraseSeqno.end()
+                                                     ? 0
+                                                     : itr->second});
+    }
+
+    if (!eraseEntries.empty()) {
+        storedEraseSeqnos.add(eraseEntries, configuration.getMaxEraseSeqnos());
         localDbReqs.emplace_back(
                 LocalDocKey::collectionsEraseSeqno,
                 Collections::VB::Flush::encodeEraseSeqnos(storedEraseSeqnos));

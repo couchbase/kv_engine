@@ -370,6 +370,13 @@ public:
     // @return was the collection opened in this batch?
     bool isOpen(CollectionID cid) const;
 
+    /**
+     * @return the seqno of the collection's drop (or else of its flush) in this
+     *         batch, all of the ended generation's data is below it. nullopt if
+     *         the collection was not dropped or flushed in this batch.
+     */
+    std::optional<uint64_t> getDropOrFlushSeqno(CollectionID cid) const;
+
 private:
     /**
      * Call the function with each erase seqno of this batch (see

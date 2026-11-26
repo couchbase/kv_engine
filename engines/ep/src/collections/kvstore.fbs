@@ -85,12 +85,20 @@ table CommittedManifest {
     uid:ulong;
 }
 
-// A bounded set of the seqnos of non-empty collection drops (and collection
-// flushes) whose data may remain in storage, ascending. A seqno may stand for
-// earlier merged ones. The greatest is the erase seqno. Removed once
-// compaction erases all of that data.
+// The seqno of a non-empty collection drop (or collection flush) whose data may
+// remain in storage, with the item count of the dropped collection (magma keeps
+// those items in its document count until compaction erases them, couchstore
+// stores 0).
+struct EraseSeqnoEntry {
+    seqno:ulong;
+    itemCount:ulong;
+}
+
+// A bounded set of EraseSeqnoEntry, ascending by seqno. An entry may stand for
+// earlier merged ones, its itemCount is their sum. The greatest seqno is the
+// erase seqno. Removed once compaction erases all of that data.
 table EraseSeqno {
-    seqnos:[ulong];
+    entries:[EraseSeqnoEntry];
 }
 
 root_type OpenCollections;

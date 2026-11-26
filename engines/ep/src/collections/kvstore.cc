@@ -163,38 +163,71 @@ std::vector<Collections::KVStore::DroppedCollection> decodeDroppedCollections(
     return rv;
 }
 
-EraseSeqnos::EraseSeqnos(std::vector<uint64_t> seqnos)
-    : seqnos(std::move(seqnos)) {
-    Expects(std::ranges::adjacent_find(this->seqnos, std::greater_equal<>()) ==
-            this->seqnos.end());
+EraseSeqnos::EraseSeqnos(std::vector<Entry> entries)
+    : entries(std::move(entries)) {
+    Expects(std::ranges::adjacent_find(this->entries,
+                                       std::greater_equal<>(),
+                                       &Entry::seqno) == this->entries.end());
 }
 
-void EraseSeqnos::add(const std::vector<uint64_t>& newSeqnos, size_t maxSize) {
-    for (const auto seqno : newSeqnos) {
-        if (seqno == 0) {
+EraseSeqnos::EraseSeqnos(const std::vector<uint64_t>& seqnos) {
+    entries.reserve(seqnos.size());
+    for (const auto seqno : seqnos) {
+        entries.push_back({.seqno = seqno});
+    }
+    Expects(std::ranges::adjacent_find(entries,
+                                       std::greater_equal<>(),
+                                       &Entry::seqno) == entries.end());
+}
+
+std::vector<uint64_t> EraseSeqnos::getSeqnos() const {
+    std::vector<uint64_t> seqnos;
+    seqnos.reserve(entries.size());
+    for (const auto& entry : entries) {
+        seqnos.push_back(entry.seqno);
+    }
+    return seqnos;
+}
+
+void EraseSeqnos::add(const std::vector<Entry>& newEntries, size_t maxSize) {
+    for (const auto& entry : newEntries) {
+        if (entry.seqno == 0) {
             continue;
         }
-        auto itr = std::ranges::lower_bound(seqnos, seqno);
-        if (itr == seqnos.end() || *itr != seqno) {
-            seqnos.insert(itr, seqno);
+        auto itr = std::ranges::lower_bound(
+                entries, entry.seqno, {}, &Entry::seqno);
+        if (itr != entries.end() && itr->seqno == entry.seqno) {
+            itr->itemCount += entry.itemCount;
+        } else {
+            entries.insert(itr, entry);
         }
     }
     merge(maxSize);
 }
 
+void EraseSeqnos::add(const std::vector<uint64_t>& newSeqnos, size_t maxSize) {
+    std::vector<Entry> newEntries;
+    newEntries.reserve(newSeqnos.size());
+    for (const auto seqno : newSeqnos) {
+        newEntries.push_back({.seqno = seqno});
+    }
+    add(newEntries, maxSize);
+}
+
 void EraseSeqnos::merge(size_t maxSize) {
     // At least the erase seqno is kept
     maxSize = std::max(maxSize, size_t{1});
-    if (seqnos.size() <= maxSize) {
+    if (entries.size() <= maxSize) {
         return;
     }
 
     // Repeatedly remove the lesser seqno of the closest adjacent pair, the
-    // greater seqno stands for both. The pairs are kept in a min-heap of
-    // (gap, lesser index), the index breaking a tie in favour of the lesser
-    // pair. Removing seqnos[i] joins its neighbours into a new pair, a heap
-    // entry is stale once either of its seqnos has been removed.
-    const auto size = seqnos.size();
+    // greater seqno stands for both (and takes the item count). The pairs are
+    // kept in a min-heap of (gap, lesser index), the index breaking a tie in
+    // favour of the lesser pair. Removing entries[i] joins its neighbours into
+    // a new pair, a heap entry is stale once either of its seqnos has been
+    // removed.
+    const auto size = entries.size();
     constexpr auto none = std::numeric_limits<size_t>::max();
     std::vector<size_t> previous(size);
     std::vector<size_t> next(size);
@@ -205,7 +238,8 @@ void EraseSeqnos::merge(size_t maxSize) {
         previous[index] = index == 0 ? none : index - 1;
         next[index] = index + 1;
         if (index + 1 < size) {
-            pairs.emplace(seqnos[index + 1] - seqnos[index], index);
+            pairs.emplace(entries[index + 1].seqno - entries[index].seqno,
+                          index);
         }
     }
 
@@ -213,38 +247,55 @@ void EraseSeqnos::merge(size_t maxSize) {
         const auto [gap, lesser] = pairs.top();
         pairs.pop();
         if (removed[lesser] || removed[next[lesser]] ||
-            seqnos[next[lesser]] - seqnos[lesser] != gap) {
+            entries[next[lesser]].seqno - entries[lesser].seqno != gap) {
             continue; // stale
         }
         removed[lesser] = true;
         --remaining;
         const auto greater = next[lesser];
+        entries[greater].itemCount += entries[lesser].itemCount;
         const auto before = previous[lesser];
         previous[greater] = before;
         if (before != none) {
             next[before] = greater;
-            pairs.emplace(seqnos[greater] - seqnos[before], before);
+            pairs.emplace(entries[greater].seqno - entries[before].seqno,
+                          before);
         }
     }
 
-    std::vector<uint64_t> kept;
+    std::vector<Entry> kept;
     kept.reserve(maxSize);
     for (size_t index = 0; index < size; ++index) {
         if (!removed[index]) {
-            kept.push_back(seqnos[index]);
+            kept.push_back(entries[index]);
         }
     }
-    seqnos = std::move(kept);
+    entries = std::move(kept);
+}
+
+uint64_t EraseSeqnos::getItemCountUpTo(uint64_t seqno) const {
+    uint64_t itemCount = 0;
+    for (const auto& entry : entries) {
+        if (entry.seqno > seqno) {
+            break;
+        }
+        itemCount += entry.itemCount;
+    }
+    return itemCount;
 }
 
 bool EraseSeqnos::removeUpTo(uint64_t seqno) {
-    return std::erase_if(seqnos, [seqno](uint64_t erased) {
-               return erased <= seqno;
+    return std::erase_if(entries, [seqno](const Entry& entry) {
+               return entry.seqno <= seqno;
            }) != 0;
 }
 
 std::ostream& operator<<(std::ostream& os, const EraseSeqnos& eraseSeqnos) {
-    return os << fmt::format("[{}]", fmt::join(eraseSeqnos.getSeqnos(), ","));
+    std::vector<std::string> entries;
+    for (const auto& entry : eraseSeqnos.getEntries()) {
+        entries.push_back(fmt::format("{}:{}", entry.seqno, entry.itemCount));
+    }
+    return os << fmt::format("[{}]", fmt::join(entries, ","));
 }
 
 EraseSeqnos decodeEraseSeqnos(cb::const_byte_buffer data) {
@@ -253,17 +304,19 @@ EraseSeqnos decodeEraseSeqnos(cb::const_byte_buffer data) {
     }
     verifyFlatbuffersData<EraseSeqno>(data, "decodeEraseSeqnos()");
     const auto* root = flatbuffers::GetRoot<EraseSeqno>(data.data());
-    std::vector<uint64_t> seqnos;
-    if (root->seqnos()) {
-        seqnos.assign(root->seqnos()->begin(), root->seqnos()->end());
+    std::vector<EraseSeqnos::Entry> entries;
+    if (root->entries()) {
+        for (const auto* entry : *root->entries()) {
+            entries.push_back(
+                    {.seqno = entry->seqno(), .itemCount = entry->itemCount()});
+        }
     }
-    // Correct (rather than reject) an invalid set: drop 0, sort and remove
-    // duplicates
-    std::erase(seqnos, 0);
-    std::ranges::sort(seqnos);
-    const auto duplicates = std::ranges::unique(seqnos);
-    seqnos.erase(duplicates.begin(), duplicates.end());
-    return EraseSeqnos{std::move(seqnos)};
+    // Correct (rather than reject) an invalid set: add ignores seqno 0, sorts
+    // and sums the item counts of a repeated seqno. No merge, the size is not
+    // limited here.
+    EraseSeqnos rv;
+    rv.add(entries, std::numeric_limits<size_t>::max());
+    return rv;
 }
 
 bool OpenCollection::operator==(const OpenCollection& other) const {

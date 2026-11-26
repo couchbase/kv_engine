@@ -718,10 +718,12 @@ Flush::DroppedListUpdate Flush::encodeBoundedDroppedCollections(
     }
 
     // Abandon the stored list. A list written before the erase seqno existed
-    // has none, so record the purge which the list required.
+    // has none, so record the purge which the list required. Only the stored
+    // list is added, update.eraseSeqnos already has the seqnos of this batch
+    // (which merged includes).
     update.action = DroppedListUpdate::Action::Delete;
     if (storedEraseSeqno == 0) {
-        for (const auto& dropped : merged) {
+        for (const auto& dropped : existingDropped) {
             update.eraseSeqnos.push_back(dropped.endSeqno);
         }
     }
@@ -776,9 +778,14 @@ flatbuffers::DetachedBuffer Flush::encodeEraseSeqnos(
         const Collections::KVStore::EraseSeqnos& eraseSeqnos) {
     // An empty set is stored as no document
     Expects(!eraseSeqnos.empty());
+    std::vector<Collections::KVStore::EraseSeqnoEntry> entries;
+    entries.reserve(eraseSeqnos.getEntries().size());
+    for (const auto& entry : eraseSeqnos.getEntries()) {
+        entries.emplace_back(entry.seqno, entry.itemCount);
+    }
     flatbuffers::FlatBufferBuilder builder;
     builder.Finish(Collections::KVStore::CreateEraseSeqno(
-            builder, builder.CreateVector(eraseSeqnos.getSeqnos())));
+            builder, builder.CreateVectorOfStructs(entries)));
     return builder.Release();
 }
 
@@ -878,6 +885,18 @@ FlushAccounting::StatisticsUpdate Flush::getDroppedStats(CollectionID cid) {
 
 const FlushAccounting::StatsMap& Flush::getDroppedStats() const {
     return flushAccounting.getDroppedStats();
+}
+
+std::optional<uint64_t> Flush::getDropOrFlushSeqno(CollectionID cid) const {
+    if (const auto itr = flushAccounting.getDroppedCollections().find(cid);
+        itr != flushAccounting.getDroppedCollections().end()) {
+        return itr->second.endSeqno;
+    }
+    if (const auto itr = flushAccounting.getFlushedCollections().find(cid);
+        itr != flushAccounting.getFlushedCollections().end()) {
+        return itr->second;
+    }
+    return std::nullopt;
 }
 
 bool Flush::isOpen(CollectionID cid) const {

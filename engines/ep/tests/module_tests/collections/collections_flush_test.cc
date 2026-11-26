@@ -192,7 +192,8 @@ protected:
 
         if (const auto seqno = flush->getEraseSeqno(); seqno != 0) {
             disk.erase = Collections::VB::Flush::encodeEraseSeqnos(
-                    Collections::KVStore::EraseSeqnos{{seqno}});
+                    Collections::KVStore::EraseSeqnos{
+                            std::vector<uint64_t>{seqno}});
         }
 
         newBatch();
@@ -670,6 +671,15 @@ TEST_F(CollectionsVBFlushTest, boundedDroppedCollections) {
     update = flush->encodeBoundedDroppedCollections(upgraded, 0, 1);
     EXPECT_EQ(Action::Delete, update.action);
     EXPECT_THAT(update.eraseSeqnos, UnorderedElementsAre(5, 7));
+
+    // A non-empty drop of the batch is also in the merged list, its erase
+    // seqno must be recorded once
+    newBatch();
+    flushMutation(vegetable.cid, 11);
+    dropCollection(12, ManifestUid{8}, vegetable);
+    update = flush->encodeBoundedDroppedCollections(upgraded, 0, 1);
+    EXPECT_EQ(Action::Delete, update.action);
+    EXPECT_THAT(update.eraseSeqnos, UnorderedElementsAre(5, 7, 12));
 }
 
 // A create event with a flushUid is a collection flush. The open collection

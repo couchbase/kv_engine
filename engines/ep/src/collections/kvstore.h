@@ -201,22 +201,36 @@ std::vector<Collections::KVStore::DroppedCollection> decodeDroppedCollections(
 /**
  * The bounded set of erase seqnos: the seqnos of non-empty collection drops
  * (and collection flushes) whose data may remain in storage. All of a dropped
- * generation's data is below its drop (or flush) seqno.
+ * generation's data is below its drop (or flush) seqno. Each seqno has the
+ * item count of the dropped collection (magma keeps those items in its
+ * document count until compaction erases them).
  *
  * The set holds at most a configured number of seqnos. Adding beyond that
- * merges the two closest seqnos into the greater, so a seqno may stand for
- * earlier ones. A merged seqno is still the seqno of a drop/flush with data to
- * erase, merging only delays when a purge may be scheduled. The greatest seqno
- * is the erase seqno.
+ * merges the two closest seqnos into the greater (summing their item counts),
+ * so a seqno may stand for earlier ones. A merged seqno is still the seqno of a
+ * drop/flush with data to erase, merging only delays when a purge may be
+ * scheduled. The greatest seqno is the erase seqno.
  */
 class EraseSeqnos {
 public:
+    struct Entry {
+        uint64_t seqno{0};
+        /// The item count of the dropped collection
+        uint64_t itemCount{0};
+        bool operator==(const Entry&) const = default;
+    };
+
     EraseSeqnos() = default;
 
     /**
-     * @param seqnos must be ascending and unique
+     * @param entries must be ascending and unique by seqno
      */
-    explicit EraseSeqnos(std::vector<uint64_t> seqnos);
+    explicit EraseSeqnos(std::vector<Entry> entries);
+
+    /**
+     * @param seqnos must be ascending and unique, each has an item count of 0
+     */
+    explicit EraseSeqnos(const std::vector<uint64_t>& seqnos);
 
     bool operator==(const EraseSeqnos&) const = default;
 
@@ -224,36 +238,52 @@ public:
      * @return true if no data awaits erasing
      */
     bool empty() const {
-        return seqnos.empty();
+        return entries.empty();
     }
 
     /**
      * @return the greatest seqno (the erase seqno), 0 if empty
      */
     uint64_t getEraseSeqno() const {
-        return seqnos.empty() ? 0 : seqnos.back();
+        return entries.empty() ? 0 : entries.back().seqno;
     }
 
     /**
      * @return the smallest seqno, 0 if empty
      */
     uint64_t getOldestSeqno() const {
-        return seqnos.empty() ? 0 : seqnos.front();
+        return entries.empty() ? 0 : entries.front().seqno;
     }
 
     /**
      * @return the seqnos, ascending
      */
-    const std::vector<uint64_t>& getSeqnos() const {
-        return seqnos;
+    std::vector<uint64_t> getSeqnos() const;
+
+    /**
+     * @return the entries, ascending by seqno
+     */
+    const std::vector<Entry>& getEntries() const {
+        return entries;
     }
 
     /**
-     * Add seqnos, then merge until at most maxSize remain.
-     * @param newSeqnos seqnos to add (any order, 0 is ignored)
+     * Add entries, then merge until at most maxSize remain. The item count of
+     * an entry whose seqno is stored is added to the stored item count.
+     * @param newEntries entries to add (any order, seqno 0 is ignored)
      * @param maxSize the maximum number of seqnos, at least 1
      */
+    void add(const std::vector<Entry>& newEntries, size_t maxSize);
+
+    /**
+     * Add seqnos with an item count of 0, see add(entries)
+     */
     void add(const std::vector<uint64_t>& newSeqnos, size_t maxSize);
+
+    /**
+     * @return the summed item count of the entries at or below seqno
+     */
+    uint64_t getItemCountUpTo(uint64_t seqno) const;
 
     /**
      * Remove the seqnos at or below seqno, their data has been erased.
@@ -263,15 +293,16 @@ public:
 
 private:
     /**
-     * Merge the two closest seqnos (into the greater) until within maxSize. A
-     * tie merges the lesser pair, keeping the most recent seqnos precise.
+     * Merge the two closest seqnos (into the greater, summing the item counts)
+     * until within maxSize. A tie merges the lesser pair, keeping the most
+     * recent seqnos precise.
      */
     void merge(size_t maxSize);
 
     /**
-     * Ascending and unique
+     * Ascending and unique by seqno
      */
-    std::vector<uint64_t> seqnos;
+    std::vector<Entry> entries;
 };
 
 std::ostream& operator<<(std::ostream& os, const EraseSeqnos& eraseSeqnos);

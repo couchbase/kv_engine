@@ -1195,7 +1195,7 @@ TEST(CollectionsEraseSeqnoTest, eraseSeqnosAdd) {
     EXPECT_EQ((std::vector<uint64_t>{10, 20, 22, 50}), eraseSeqnos.getSeqnos());
 
     // Beyond the limit the closest pair (20, 22) merges into the greater
-    eraseSeqnos.add({60}, 4);
+    eraseSeqnos.add(std::vector<uint64_t>{60}, 4);
     EXPECT_EQ((std::vector<uint64_t>{10, 22, 50, 60}), eraseSeqnos.getSeqnos());
 
     // On a tie the lesser pair merges, the most recent seqnos stay precise
@@ -1204,10 +1204,44 @@ TEST(CollectionsEraseSeqnoTest, eraseSeqnosAdd) {
     EXPECT_EQ((std::vector<uint64_t>{20, 30}), tie.getSeqnos());
 
     // A limit of 1 (or 0) keeps only the erase seqno
-    eraseSeqnos.add({}, 1);
+    eraseSeqnos.add(std::vector<uint64_t>{}, 1);
     EXPECT_EQ((std::vector<uint64_t>{60}), eraseSeqnos.getSeqnos());
-    eraseSeqnos.add({70}, 0);
+    eraseSeqnos.add(std::vector<uint64_t>{70}, 0);
     EXPECT_EQ((std::vector<uint64_t>{70}), eraseSeqnos.getSeqnos());
+}
+
+// Each erase seqno stores an item count. Adding a seqno again adds to its
+// count, and a merge adds the lesser seqno's count to the greater seqno.
+TEST(CollectionsEraseSeqnoTest, eraseSeqnosCounts) {
+    using Entry = Collections::KVStore::EraseSeqnos::Entry;
+    Collections::KVStore::EraseSeqnos eraseSeqnos;
+    eraseSeqnos.add(std::vector<Entry>{{.seqno = 20, .itemCount = 2},
+                                       {.seqno = 10, .itemCount = 1},
+                                       {.seqno = 0, .itemCount = 100},
+                                       {.seqno = 20, .itemCount = 3}},
+                    4);
+    EXPECT_EQ((std::vector<Entry>{{.seqno = 10, .itemCount = 1},
+                                  {.seqno = 20, .itemCount = 5}}),
+              eraseSeqnos.getEntries());
+
+    // The closest pair (20, 22) merges into 22
+    eraseSeqnos.add(std::vector<Entry>{{.seqno = 22, .itemCount = 4},
+                                       {.seqno = 50, .itemCount = 0},
+                                       {.seqno = 60, .itemCount = 6}},
+                    4);
+    EXPECT_EQ((std::vector<Entry>{{.seqno = 10, .itemCount = 1},
+                                  {.seqno = 22, .itemCount = 9},
+                                  {.seqno = 50, .itemCount = 0},
+                                  {.seqno = 60, .itemCount = 6}}),
+              eraseSeqnos.getEntries());
+
+    EXPECT_EQ(0, eraseSeqnos.getItemCountUpTo(9));
+    EXPECT_EQ(1, eraseSeqnos.getItemCountUpTo(21));
+    EXPECT_EQ(10, eraseSeqnos.getItemCountUpTo(50));
+    EXPECT_EQ(16, eraseSeqnos.getItemCountUpTo(60));
+
+    EXPECT_TRUE(eraseSeqnos.removeUpTo(22));
+    EXPECT_EQ(6, eraseSeqnos.getItemCountUpTo(60));
 }
 
 // The merge removes the lesser seqno of the closest pair (the lesser pair on a
@@ -1236,13 +1270,20 @@ TEST(CollectionsEraseSeqnoTest, eraseSeqnosMerge) {
             added.push_back(1 + (random() % 200));
         }
         const auto maxSize = 1 + (random() % 16);
+        // Each added seqno counts 1, a merge keeps the total
+        std::vector<Collections::KVStore::EraseSeqnos::Entry> entries;
+        for (const auto seqno : added) {
+            entries.push_back({.seqno = seqno, .itemCount = 1});
+        }
         Collections::KVStore::EraseSeqnos eraseSeqnos;
-        eraseSeqnos.add(added, maxSize);
+        eraseSeqnos.add(entries, maxSize);
 
         std::ranges::sort(added);
         const auto duplicates = std::ranges::unique(added);
         added.erase(duplicates.begin(), duplicates.end());
         EXPECT_EQ(expectedMerge(added, maxSize), eraseSeqnos.getSeqnos())
+                << "iteration:" << iteration << " maxSize:" << maxSize;
+        EXPECT_EQ(count, eraseSeqnos.getItemCountUpTo(~uint64_t{0}))
                 << "iteration:" << iteration << " maxSize:" << maxSize;
     }
 }
@@ -1260,6 +1301,33 @@ TEST(CollectionsEraseSeqnoTest, eraseSeqnosRemoveUpTo) {
     EXPECT_THROW((Collections::KVStore::EraseSeqnos{{1, 1}}), gsl::fail_fast);
 }
 
+// Constructed from entries, the seqnos must be ascending and unique (the item
+// counts are not checked)
+TEST(CollectionsEraseSeqnoTest, eraseSeqnosEntriesConstructor) {
+    using Collections::KVStore::EraseSeqnos;
+    using Entry = EraseSeqnos::Entry;
+    const std::vector<Entry> entries{{.seqno = 10, .itemCount = 2},
+                                     {.seqno = 20, .itemCount = 0},
+                                     {.seqno = 30, .itemCount = 5}};
+    EXPECT_EQ(entries, EraseSeqnos{entries}.getEntries());
+    EXPECT_TRUE(EraseSeqnos{std::vector<Entry>{}}.empty());
+
+    EXPECT_THROW(
+            (EraseSeqnos{std::vector<Entry>{{.seqno = 2, .itemCount = 1},
+                                            {.seqno = 1, .itemCount = 1}}}),
+            gsl::fail_fast);
+    // A repeated seqno is rejected even with different item counts
+    EXPECT_THROW(
+            (EraseSeqnos{std::vector<Entry>{{.seqno = 1, .itemCount = 1},
+                                            {.seqno = 1, .itemCount = 2}}}),
+            gsl::fail_fast);
+    EXPECT_THROW(
+            (EraseSeqnos{std::vector<Entry>{{.seqno = 10, .itemCount = 1},
+                                            {.seqno = 30, .itemCount = 1},
+                                            {.seqno = 20, .itemCount = 1}}}),
+            gsl::fail_fast);
+}
+
 TEST(CollectionsEraseSeqnoTest, eraseSeqnosEncodeDecode) {
     using Collections::KVStore::decodeEraseSeqnos;
     using Collections::KVStore::EraseSeqnos;
@@ -1267,9 +1335,14 @@ TEST(CollectionsEraseSeqnoTest, eraseSeqnosEncodeDecode) {
     // No document means nothing to erase
     EXPECT_TRUE(decodeEraseSeqnos({}).empty());
 
-    for (const auto& eraseSeqnos : {EraseSeqnos{{1}},
-                                    EraseSeqnos{{~uint64_t{0}}},
-                                    EraseSeqnos{{5, 10, 15}}}) {
+    using Entry = EraseSeqnos::Entry;
+    for (const auto& eraseSeqnos :
+         {EraseSeqnos{std::vector<uint64_t>{1}},
+          EraseSeqnos{std::vector<uint64_t>{~uint64_t{0}}},
+          EraseSeqnos{{5, 10, 15}},
+          EraseSeqnos{std::vector<Entry>{
+                  {.seqno = 5, .itemCount = 2},
+                  {.seqno = 10, .itemCount = ~uint64_t{0}}}}}) {
         auto buffer = Flush::encodeEraseSeqnos(eraseSeqnos);
         EXPECT_EQ(eraseSeqnos,
                   decodeEraseSeqnos({buffer.data(), buffer.size()}));
@@ -1280,38 +1353,52 @@ TEST(CollectionsEraseSeqnoTest, eraseSeqnosEncodeDecode) {
 }
 
 // The flusher and history monitor read the stored seqnos, an invalid set is
-// corrected (0 dropped, sorted, unique) rather than rejected
+// corrected (0 dropped, sorted, a repeated seqno's counts summed) rather than
+// rejected
 TEST(CollectionsEraseSeqnoTest, eraseSeqnosDecodeCorrects) {
-    auto decode = [](const std::vector<uint64_t>& seqnos) {
+    using Collections::KVStore::EraseSeqnoEntry;
+    using Entry = Collections::KVStore::EraseSeqnos::Entry;
+    auto decode = [](const std::vector<EraseSeqnoEntry>& entries) {
         flatbuffers::FlatBufferBuilder builder;
-        // CreateVector of an empty std::vector passes a null pointer to
-        // memcpy (UBSan), so an empty set is stored without the vector
-        flatbuffers::Offset<flatbuffers::Vector<uint64_t>> vector;
-        if (!seqnos.empty()) {
-            vector = builder.CreateVector(seqnos);
+        // CreateVectorOfStructs of an empty std::vector passes a null pointer
+        // to memcpy (UBSan), so an empty set is stored without the vector
+        flatbuffers::Offset<flatbuffers::Vector<const EraseSeqnoEntry*>> vector;
+        if (!entries.empty()) {
+            vector = builder.CreateVectorOfStructs(entries);
         }
         builder.Finish(Collections::KVStore::CreateEraseSeqno(builder, vector));
         return Collections::KVStore::decodeEraseSeqnos(
                        {builder.GetBufferPointer(), builder.GetSize()})
-                .getSeqnos();
+                .getEntries();
     };
-    EXPECT_EQ((std::vector<uint64_t>{5, 10, 15}), decode({10, 5, 15}));
-    EXPECT_EQ((std::vector<uint64_t>{5, 15}), decode({5, 5, 15}));
-    EXPECT_EQ((std::vector<uint64_t>{15}), decode({0, 15}));
+    EXPECT_EQ((std::vector<Entry>{{.seqno = 5, .itemCount = 1},
+                                  {.seqno = 10, .itemCount = 2},
+                                  {.seqno = 15, .itemCount = 3}}),
+              decode({{10, 2}, {5, 1}, {15, 3}}));
+    EXPECT_EQ((std::vector<Entry>{{.seqno = 5, .itemCount = 3},
+                                  {.seqno = 15, .itemCount = 0}}),
+              decode({{5, 1}, {5, 2}, {15, 0}}));
+    EXPECT_EQ((std::vector<Entry>{{.seqno = 15, .itemCount = 1}}),
+              decode({{0, 4}, {15, 1}}));
     EXPECT_TRUE(decode({}).empty());
-    EXPECT_TRUE(decode({0}).empty());
+    EXPECT_TRUE(decode({{0, 1}}).empty());
 }
 
 // The dump tools decode the stored seqnos as JSON
 TEST(CollectionsEraseSeqnoTest, eraseSeqnosDecodeLocalDoc) {
+    using Entry = Collections::KVStore::EraseSeqnos::Entry;
     auto buffer = Collections::VB::Flush::encodeEraseSeqnos(
-            Collections::KVStore::EraseSeqnos{{5, 10}});
+            Collections::KVStore::EraseSeqnos{
+                    std::vector<Entry>{{.seqno = 5, .itemCount = 0},
+                                       {.seqno = 10, .itemCount = 3}}});
     auto [success, json] = maybe_decode_local_doc(
             LocalDocKey::collectionsEraseSeqno,
             {reinterpret_cast<const char*>(buffer.data()), buffer.size()});
     EXPECT_TRUE(success);
-    EXPECT_EQ(nlohmann::json::parse(R"({"seqnos":[5,10]})"),
-              nlohmann::json::parse(json))
+    EXPECT_EQ(
+            nlohmann::json::parse(
+                    R"({"entries":[{"seqno":5,"itemCount":0},{"seqno":10,"itemCount":3}]})"),
+            nlohmann::json::parse(json))
             << json;
 }
 
@@ -1322,7 +1409,7 @@ TEST(CollectionsEraseSeqnoTest, decodeManifestDroppedCollectionsExist) {
     EXPECT_FALSE(none.droppedCollectionsExist);
 
     auto erase = Collections::VB::Flush::encodeEraseSeqnos(
-            Collections::KVStore::EraseSeqnos{{10}});
+            Collections::KVStore::EraseSeqnos{std::vector<uint64_t>{10}});
     auto eraseOnly =
             decodeManifest({}, {}, {}, {}, {erase.data(), erase.size()});
     EXPECT_TRUE(eraseOnly.droppedCollectionsExist);
