@@ -15,6 +15,8 @@
 #include "kvstore/kvstore.h"
 #include <platform/histogram.h>
 
+#include <span>
+
 std::unique_ptr<FileOpsInterface> getCouchstoreStatsOps(
         FileStats& stats, FileOpsTracker& tracker, FileOpsInterface& baseOps) {
     return std::make_unique<StatsOps>(stats, tracker, baseOps);
@@ -132,6 +134,64 @@ ssize_t StatsOps::pwrite(couchstore_error_info_t*errinfo,
     HdrMicroSecBlockTimer bt(&stats.writeTimeHisto);
     ssize_t result = sf->orig_ops->pwrite(errinfo, sf->orig_handle, buf,
                                           sz, off);
+    if (result > 0) {
+        stats.totalBytesWritten += result;
+        ++sf->write_count_since_open;
+        sf->write_bytes_since_open += result;
+    }
+    return result;
+}
+
+/**
+ * Get the total number of bytes described by the segments in iov.
+ */
+static size_t getTotalSize(const iovec* iov, int iovcnt) {
+    size_t total = 0;
+    for (const auto& segment : std::span(iov, iovcnt)) {
+        total += segment.iov_len;
+    }
+    return total;
+}
+
+ssize_t StatsOps::preadv(couchstore_error_info_t* errinfo,
+                         couch_file_handle h,
+                         const iovec* iov,
+                         int iovcnt,
+                         cs_off_t off) {
+    // Account for a vectored read as a single read of the total size (it is
+    // a single system call)
+    const auto sz = getTotalSize(iov, iovcnt);
+    auto g = tracker.startWithScopeGuard(FileOp::read(sz));
+    auto* sf = reinterpret_cast<StatFile*>(h);
+    stats.readSizeHisto.add(sz);
+    if (sf->last_offs) {
+        stats.readSeekHisto.add(std::abs(off - sf->last_offs));
+    }
+    sf->last_offs = off;
+    HdrMicroSecBlockTimer bt(&stats.readTimeHisto);
+    ssize_t result =
+            sf->orig_ops->preadv(errinfo, sf->orig_handle, iov, iovcnt, off);
+    if (result > 0) {
+        stats.totalBytesRead += result;
+        ++sf->read_count_since_open;
+    }
+    return result;
+}
+
+ssize_t StatsOps::pwritev(couchstore_error_info_t* errinfo,
+                          couch_file_handle h,
+                          const iovec* iov,
+                          int iovcnt,
+                          cs_off_t off) {
+    // Account for a vectored write as a single write of the total size (it
+    // is a single system call)
+    const auto sz = getTotalSize(iov, iovcnt);
+    auto g = tracker.startWithScopeGuard(FileOp::write(sz));
+    auto* sf = reinterpret_cast<StatFile*>(h);
+    stats.writeSizeHisto.add(sz);
+    HdrMicroSecBlockTimer bt(&stats.writeTimeHisto);
+    ssize_t result =
+            sf->orig_ops->pwritev(errinfo, sf->orig_handle, iov, iovcnt, off);
     if (result > 0) {
         stats.totalBytesWritten += result;
         ++sf->write_count_since_open;

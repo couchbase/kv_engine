@@ -55,6 +55,16 @@ public:
     ssize_t pwrite(couchstore_error_info_t* errinfo,
                    couch_file_handle handle, const void* buf,
                    size_t nbytes, cs_off_t offset) override;
+    ssize_t preadv(couchstore_error_info_t* errinfo,
+                   couch_file_handle handle,
+                   const iovec* iov,
+                   int iovcnt,
+                   cs_off_t offset) override;
+    ssize_t pwritev(couchstore_error_info_t* errinfo,
+                    couch_file_handle handle,
+                    const iovec* iov,
+                    int iovcnt,
+                    cs_off_t offset) override;
     cs_off_t goto_eof(couchstore_error_info_t* errinfo,
                       couch_file_handle handle) override;
     couchstore_error_t sync(couchstore_error_info_t* errinfo,

@@ -349,10 +349,11 @@ protected:
     }
 
     /**
-     * Number of write calls per data chunk
+     * Number of write calls per data chunk. couchstore writes each data
+     * chunk (including its header) with a single (vectored) write.
      */
     static int numDataChunkWrites() {
-        return isEncrypted() ? 1 : 2;
+        return 1;
     }
 
     /**
