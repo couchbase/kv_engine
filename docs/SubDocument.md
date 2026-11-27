@@ -97,6 +97,24 @@ To escape a *path-meta-character*, enclose the portion to escape
 within a set of backticks (`\``). To place a *literal* backtick, specify two
 backticks.
 
+A component which is quoted as a whole (it starts and ends with a
+backtick, and every backtick inside is doubled) has the enclosing
+backticks removed and the doubled backticks inside turned into literal
+ones. In any other component a doubled backtick is a literal backtick,
+and a single backtick is a quote which is removed, so quoted and
+unquoted parts are joined together. An empty component (such as two
+backticks quoting nothing) is invalid. For example (path component and
+the key it refers to):
+
+    `users`               users
+    `dot.ted`             dot.ted
+    `back``tick``field`   back`tick`field
+    ````                  `       (a quoted literal backtick)
+    ```a`                 `a
+    ``foo``               `foo`   (literal backticks at both ends)
+    `a`b                  ab      (quoted part joined with b)
+    ``                    invalid (empty component)
+
 Note that this escaping mechanism applies to paths (and path components)
 within the document body. When the `XATTR_PATH` flag is set, the *first*
 component of the path is the XATTR key (X-Key), which does not support
