@@ -14,10 +14,10 @@
 #include "ep_types.h"
 
 #include <folly/Synchronized.h>
-#include <folly/lang/Aligned.h>
 #include <gsl/gsl-lite.hpp>
 #include <memcached/types.h>
 #include <platform/atomic.h>
+#include <platform/cacheline_aligned.h>
 #include <platform/corestore.h>
 #include <platform/monotonic.h>
 #include <relaxed_atomic.h>
@@ -356,7 +356,7 @@ public:
         //! from disk, i.e. the value was not resident (a cache miss)
         mutable Counter numOpsGetBgFetch;
     };
-    CoreStore<folly::cacheline_aligned<CoreLocalStats>> coreLocal;
+    CoreStore<cb::CachelineAligned<CoreLocalStats>> coreLocal;
 
     const std::string name;
     const ScopeID scope;

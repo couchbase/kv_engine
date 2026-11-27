@@ -23,8 +23,8 @@
 #include <include/mcbp/protocol/dcp_stream_end_status.h>
 
 #include <folly/SharedMutex.h>
-#include <folly/lang/Aligned.h>
 #include <platform/atomic_duration.h>
+#include <platform/cacheline_aligned.h>
 
 class BackfillManager;
 class CheckpointCursor;
@@ -814,7 +814,7 @@ protected:
 
     // MB-30488: padding to keep mutex from sharing cachelines with
     // unrelated data
-    folly::cacheline_aligned<CheckpointCreator> checkpointCreator;
+    cb::CachelineAligned<CheckpointCreator> checkpointCreator;
 
     static const std::chrono::seconds defaultDcpNoopTxInterval;
 

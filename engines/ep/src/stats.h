@@ -13,11 +13,11 @@
 
 #include <folly/Synchronized.h>
 #include <folly/container/F14Map.h>
-#include <folly/lang/Aligned.h>
 #include <hdrhistogram/hdrhistogram.h>
 #include <memcached/durability_spec.h>
 #include <memcached/types.h>
 #include <platform/bifurcated_counter.h>
+#include <platform/cacheline_aligned.h>
 #include <platform/cb_arena_malloc_client.h>
 #include <platform/corestore.h>
 #include <platform/non_negative_counter.h>
@@ -453,14 +453,13 @@ public:
     Counter numNotMyVBuckets;
 
     //! Core-local statistics
-    CoreStore<folly::cacheline_aligned<CoreLocalStats>> coreLocal;
+    CoreStore<cb::CachelineAligned<CoreLocalStats>> coreLocal;
 
     /// Estimate of the total amount of memory used by checkpoints owned by CMs
     /// Note: This does NOT account mem used by checkpoints owned by Destroyers.
     /// Aligned as this is on the front-end path and to make sure it is not on
     /// the same cache line as replica memory or eviction stats.
-    folly::aligned<Counter, folly::hardware_constructive_interference_size>
-            checkpointManagerEstimatedMemUsage;
+    cb::CachelineAligned<Counter> checkpointManagerEstimatedMemUsage;
 
     //! Total memory used by hashtable items for active vbuckets.
     cb::RelaxedAtomic<int64_t> activeHTMemory;
