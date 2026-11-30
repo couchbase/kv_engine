@@ -28,6 +28,7 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 static const size_t sleepTime = 1;
 
@@ -306,10 +307,18 @@ backfill_status_t BackfillManager::backfill() {
         // that no longer have active streams and remove them. This prevents an
         // issue where we have dead backfills taking up buffer space.
         std::list<UniqueDCPBackfillPtr> toDelete;
+        // Streams obtained by shouldCancel. These must be released only after
+        // lh is unlocked - if any is the last reference then ~ActiveStream
+        // calls BackfillManager::removeBackfill which acquires `lock`, which
+        // would deadlock (recursive locking of std::mutex).
+        std::vector<std::shared_ptr<ActiveStream>> streams;
         for (auto a_itr = activeBackfills.begin();
              a_itr != activeBackfills.end();) {
-            if ((*a_itr)->shouldCancel()) {
-                (*a_itr)->cancel();
+            auto [cancel, stream] = (*a_itr)->shouldCancel();
+            if (stream) {
+                streams.push_back(std::move(stream));
+            }
+            if (cancel) {
                 toDelete.push_back(std::move(*a_itr));
                 a_itr = activeBackfills.erase(a_itr);
                 scanTracker.decrNumRunningBackfills();
@@ -319,10 +328,16 @@ backfill_status_t BackfillManager::backfill() {
         }
 
         lh.unlock();
+        // Now unlocked, release the streams (may destruct them).
+        streams.clear();
         bool reschedule = !toDelete.empty();
+        // cancel() acquires the backfill's state lock, which run() holds when
+        // acquiring BackfillManager::lock (bytesCheckAndRead), so cancel only
+        // once unlocked to keep a consistent lock order.
         while (!toDelete.empty()) {
             UniqueDCPBackfillPtr backfill = std::move(toDelete.front());
             toDelete.pop_front();
+            backfill->cancel();
         }
         return reschedule ? backfill_success : backfill_snooze;
     }

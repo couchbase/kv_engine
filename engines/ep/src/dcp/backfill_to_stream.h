@@ -31,9 +31,11 @@ public:
     /**
      * Indicates if the DCP stream associated with the backfill is dead
      *
-     * @return true if stream is in dead state; else false
+     * @return cancel=true if stream is deleted or not active; else false. The
+     *         stream (if still alive) is returned so that the caller controls
+     *         where it may be destructed.
      */
-    bool shouldCancel() const override;
+    BackfillShouldCancelResult shouldCancel() const override;
 
     /**
      * Implements DCPBackfillIface::fail

@@ -16,9 +16,13 @@ DCPBackfillToStream::DCPBackfillToStream(std::shared_ptr<ActiveStream> s)
     : DCPBackfill(s->getVBucket()), streamPtr(s) {
 }
 
-bool DCPBackfillToStream::shouldCancel() const {
+BackfillShouldCancelResult DCPBackfillToStream::shouldCancel() const {
+    // Note: we may now hold the last reference to the stream. Return it so the
+    // caller can release it outside of any locks (~ActiveStream calls into
+    // BackfillManager::removeBackfill).
     auto stream = streamPtr.lock();
-    return !stream || !stream->isActive();
+    const bool cancel = !stream || !stream->isActive();
+    return {cancel, std::move(stream)};
 }
 
 void DCPBackfillToStream::fail() {
