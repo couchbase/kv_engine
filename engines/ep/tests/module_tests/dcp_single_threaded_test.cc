@@ -18,12 +18,14 @@
 #include "bucket_logger.h"
 #include "checkpoint_manager.h"
 #include "dcp/consumer.h"
+#include "dcp/flow-control-manager.h"
 #include "dcp/response.h"
 #include "dcp_utils.h"
 #include "evp_store_single_threaded_test.h"
 #include "kv_bucket.h"
 #include "vbucket.h"
 
+#include <platform/byte_literals.h>
 #include <programs/engine_testapp/mock_cookie.h>
 #include <programs/engine_testapp/mock_server.h>
 #include <spdlog/spdlog.h>
@@ -1252,6 +1254,105 @@ TEST_P(STDcpConsumerTest, ConsumerNegotiatesFlatBuffers_EnabledAtProducer) {
             [](const MockDcpConsumer& consumer) {
                 return consumer.areFlatBuffersSystemEventsEnabled();
             });
+}
+
+/**
+ * Step the consumer until it has sent the connection_buffer_size control,
+ * then deliver the producer's response with the given status.
+ *
+ * @return the value of DcpConsumer::handleResponse() (false means the
+ *         consumer wants to disconnect)
+ */
+static bool respondToBufferSizeControl(MockDcpConsumer& consumer,
+                                       cb::mcbp::Status producerStatus) {
+    consumer.setPendingAddStream(false);
+    MockDcpMessageProducers producers;
+
+    while (consumer.public_getCurrentControlNegotiation().key !=
+           DcpControlKeys::ConnBufferSize) {
+        EXPECT_EQ(cb::engine_errc::success, consumer.step(false, producers));
+        handleProducerResponseIfStepBlocked(consumer, producers);
+    }
+
+    EXPECT_EQ(cb::engine_errc::success, consumer.step(false, producers));
+    EXPECT_EQ(DcpControlKeys::ConnBufferSize, producers.last_key);
+    EXPECT_EQ(std::to_string(consumer.getFlowControlBufSize()),
+              producers.last_value);
+
+    const auto& control = consumer.public_getCurrentControlNegotiation();
+    EXPECT_TRUE(control.opaque.has_value());
+
+    cb::mcbp::Response response{};
+    response.setMagic(cb::mcbp::Magic::ClientResponse);
+    response.setOpcode(cb::mcbp::ClientOpcode::DcpControl);
+    response.setStatus(producerStatus);
+    response.setOpaque(control.opaque.value_or(0));
+    return consumer.handleResponse(response);
+}
+
+TEST_P(STDcpConsumerTest, ConsumerKeepsConnectionIfBufferSizeAccepted) {
+    EXPECT_TRUE(
+            respondToBufferSizeControl(*consumer, cb::mcbp::Status::Success));
+}
+
+// MB-72330: If the producer rejects connection_buffer_size the consumer must
+// disconnect. If it stays connected the producer runs without flow control,
+// counting bytes sent while discarding the consumer's acks. When a later
+// buffer size is accepted the producer starts out "full" and never sends
+// anything again (CBSE-23935, CBSE-24206).
+TEST_P(STDcpConsumerTest, ConsumerDisconnectsIfBufferSizeRejected) {
+    EXPECT_FALSE(
+            respondToBufferSizeControl(*consumer, cb::mcbp::Status::Einval));
+}
+
+// MB-72537: On a large bucket with few consumers the computed buffer size
+// used to exceed UINT32_MAX (e.g. 0.05 x 300 GiB / 3 consumers = 5 GiB),
+// which the producer rejects. Verify the consumer's buffer size is capped
+// and that the producer accepts it.
+TEST_P(STDcpConsumerTest, ConsumerBufferSizeAcceptedByProducerOnLargeQuota) {
+    engine->setMaxDataSize(10_GiB);
+    engine->getDcpFlowControlManager().setDcpConsumerBufferRatio(0.5f);
+    ASSERT_EQ(std::numeric_limits<uint32_t>::max(),
+              consumer->getFlowControlBufSize());
+
+    auto* producerCookie = create_mock_cookie(engine.get());
+    auto producer =
+            std::make_shared<MockDcpProducer>(*engine,
+                                              producerCookie,
+                                              "test_producer",
+                                              cb::mcbp::DcpOpenFlag::None);
+    EXPECT_EQ(cb::engine_errc::success,
+              producer->control(
+                      0,
+                      DcpControlKeys::ConnBufferSize,
+                      std::to_string(consumer->getFlowControlBufSize())));
+    destroy_mock_cookie(producerCookie);
+}
+
+// MB-72537: The producer stores connection_buffer_size in a uint32_t and
+// rejects anything larger. This is why the consumer must cap its buffer size
+// at UINT32_MAX (and not at 4 GiB, which is one byte too large).
+TEST_P(STDcpConsumerTest, ProducerRejectsBufferSizeAboveUint32Max) {
+    auto* producerCookie = create_mock_cookie(engine.get());
+    auto producer =
+            std::make_shared<MockDcpProducer>(*engine,
+                                              producerCookie,
+                                              "test_producer",
+                                              cb::mcbp::DcpOpenFlag::None);
+    constexpr uint64_t uint32Max = std::numeric_limits<uint32_t>::max();
+    EXPECT_EQ(cb::engine_errc::success,
+              producer->control(0,
+                                DcpControlKeys::ConnBufferSize,
+                                std::to_string(uint32Max)));
+    EXPECT_EQ(cb::engine_errc::invalid_arguments,
+              producer->control(0,
+                                DcpControlKeys::ConnBufferSize,
+                                std::to_string(uint32Max + 1)));
+    EXPECT_EQ(cb::engine_errc::invalid_arguments,
+              producer->control(0,
+                                DcpControlKeys::ConnBufferSize,
+                                std::to_string(uint64_t{5_GiB})));
+    destroy_mock_cookie(producerCookie);
 }
 
 TEST_P(STDcpConsumerTest, ConsumerNegotiatesV7StatusCodes_DisabledAtProducer) {
