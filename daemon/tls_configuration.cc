@@ -17,8 +17,10 @@
 #include "stats.h"
 
 #include <cblogger/logger.h>
+#include <folly/ScopeGuard.h>
 #include <nlohmann/json.hpp>
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -152,15 +154,26 @@ TlsConfiguration::TlsConfiguration(const nlohmann::json& spec)
       serverContext(createServerContext(spec)) {
 }
 
+/**
+ * Password callback used by OpenSSL when loading the private key.
+ *
+ * This function is called from OpenSSL (C code) and must not let any
+ * exceptions escape, as that would cause OpenSSL to leak memory (or worse).
+ * Failures are reported to OpenSSL by returning 0.
+ */
 static int my_pem_password_cb(char* buf, int size, int, void* userdata) {
     if (!userdata) {
-        throw std::logic_error("my_pem_password_cb called without userdata");
+        return 0;
     }
-    auto& password = *static_cast<std::string*>(userdata);
+    const auto& password = *static_cast<const std::string*>(userdata);
     if (password.size() > std::size_t(size)) {
-        LOG_WARNING_CTX("The provided password is too long for OpenSSL",
-                        {"input_size", password.size()},
-                        {"max_size", size});
+        try {
+            LOG_WARNING_CTX("The provided password is too long for OpenSSL",
+                            {"input_size", password.size()},
+                            {"max_size", size});
+        } catch (...) {
+            // Ignore; we cannot throw from the callback
+        }
         return 0;
     }
 
@@ -265,11 +278,11 @@ cb::openssl::unique_ssl_ctx_ptr TlsConfiguration::createServerContext(
                 "Failed to create SSL_CTX", "SSL_CTX_new", getOpenSslError());
     }
     SSL_CTX_set_dh_auto(server_ctx, 1);
-    auto options = decode_ssl_protocol(minimum_version);
+    set_ssl_ctx_protocol(server_ctx, minimum_version);
+    uint64_t options = SSL_OP_IGNORE_UNEXPECTED_EOF;
     if (cipher_order) {
         options |= SSL_OP_CIPHER_SERVER_PREFERENCE;
     }
-    options |= SSL_OP_IGNORE_UNEXPECTED_EOF;
     SSL_CTX_set_security_level(server_ctx, security_level);
     SSL_CTX_set_options(server_ctx, options);
     SSL_CTX_set_mode(server_ctx,
@@ -298,12 +311,15 @@ cb::openssl::unique_ssl_ctx_ptr TlsConfiguration::createServerContext(
     }
 
     auto iter = spec.find("password");
-    std::string userpassword;
-    if (iter != spec.end()) {
-        auto base64 = iter->get<std::string>();
-        auto decoded = cb::base64::decode(base64);
-        std::ranges::copy(decoded, std::back_inserter(userpassword));
-    }
+    std::string userpassword =
+            iter == spec.end()
+                    ? std::string{}
+                    : cb::base64::decode(iter->get_ref<const std::string&>());
+    // Wipe the decoded password from memory once we're done loading the
+    // private key (also if we fail and throw an exception)
+    const auto wipePassword = folly::makeGuard([&userpassword] {
+        OPENSSL_cleanse(userpassword.data(), userpassword.size());
+    });
 
     // The validator should have already checked that the password must be
     // valid base64 encoded data. We _must_ have validated that _before_ doing

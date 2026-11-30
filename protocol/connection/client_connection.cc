@@ -637,26 +637,53 @@ intptr_t MemcachedConnection::getServerConnectionId() {
     }
 }
 
-uint64_t tls_protocol_to_options(TlsVersion protocol) {
-    uint64_t disallow = SSL_OP_NO_SSL_MASK | SSL_OP_NO_RENEGOTIATION;
+/**
+ * Restrict the TLS protocol versions the context may negotiate (by using
+ * SSL_CTX_set_{min,max}_proto_version rather than the deprecated
+ * SSL_OP_NO_TLSv1_x options).
+ *
+ * @param ctx the context to update
+ * @param protocol the protocol version(s) to allow
+ * @throws CreateSslContextException if OpenSSL fails to set the versions
+ */
+static void set_tls_protocol_versions(SSL_CTX* ctx, TlsVersion protocol) {
+    int min_version = TLS1_2_VERSION;
+    // 0 means "the highest version supported by the library"
+    int max_version = 0;
     switch (protocol) {
     case TlsVersion::Any:
-        disallow &= ~(SSL_OP_NO_TLSv1_2 | SSL_OP_NO_TLSv1_3);
         break;
     case TlsVersion::V1_2:
-        disallow &= ~SSL_OP_NO_TLSv1_2;
+        max_version = TLS1_2_VERSION;
         break;
     case TlsVersion::V1_3:
-        disallow &= ~SSL_OP_NO_TLSv1_3;
+        min_version = TLS1_3_VERSION;
         break;
     }
 
-    return disallow;
+    if (!SSL_CTX_set_min_proto_version(ctx, min_version)) {
+        throw cb::openssl::CreateSslContextException(
+                "Failed to set minimum TLS protocol version",
+                "SSL_CTX_set_min_proto_version",
+                cb::openssl::getOpenSslError());
+    }
+    if (!SSL_CTX_set_max_proto_version(ctx, max_version)) {
+        throw cb::openssl::CreateSslContextException(
+                "Failed to set maximum TLS protocol version",
+                "SSL_CTX_set_max_proto_version",
+                cb::openssl::getOpenSslError());
+    }
 }
 
+/**
+ * Password callback used by OpenSSL when loading the private key.
+ *
+ * This function is called from OpenSSL (C code) and must not let any
+ * exceptions escape. Failures are reported to OpenSSL by returning 0.
+ */
 static int my_pem_password_cb(char* buf, int size, int, void* userdata) {
     if (!userdata) {
-        throw std::logic_error("my_pem_password_cb called without userdata");
+        return 0;
     }
 
     auto instance = static_cast<MemcachedConnection*>(userdata);
@@ -752,7 +779,8 @@ void MemcachedConnection::connect() {
         // Ensure read/write operations only return after the
         // handshake and successful completion.
         SSL_CTX_set_mode(context, SSL_MODE_AUTO_RETRY);
-        SSL_CTX_set_options(context, tls_protocol_to_options(tls_protocol));
+        set_tls_protocol_versions(context, tls_protocol);
+        SSL_CTX_set_options(context, SSL_OP_NO_RENEGOTIATION);
 
         if (!tls13_ciphers.empty() &&
             SSL_CTX_set_ciphersuites(context, tls13_ciphers.c_str()) == 0) {

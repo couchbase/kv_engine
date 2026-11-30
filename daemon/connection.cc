@@ -2686,7 +2686,7 @@ void Connection::onTlsConnect(const SSL* ssl_st) {
     const auto enabled = ((verifyMode & SSL_VERIFY_PEER) == SSL_VERIFY_PEER);
 
     bool disconnect = false;
-    cb::openssl::unique_x509_ptr cert(SSL_get_peer_certificate(ssl_st));
+    cb::openssl::unique_x509_ptr cert(SSL_get1_peer_certificate(ssl_st));
     if (enabled) {
         const auto mandatory =
                 ((verifyMode & SSL_VERIFY_FAIL_IF_NO_PEER_CERT) ==
