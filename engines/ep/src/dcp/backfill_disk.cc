@@ -79,35 +79,27 @@ void CacheCallback::callback(CacheLookup& lookup) {
         return;
     }
 
-    auto item = std::unique_ptr<Item>();
-
-    // We don't need to read the value if the stream is KeyOnly AND this key
-    // is not a SystemEvent (which requires the full payload for all streams)
+    // A KeyOnly stream doesn't need the value, so don't look in the cache.
+    // Defer to DiskCallback: returning success makes the scan build the item
+    // from the stored metadata (revSeqno, cas, flags, expiry, deleted...) and
+    // DiskCallback pushes it to the stream with no value. The KVStore scans
+    // skip reading the value for ValueFilter::KEYS_ONLY.
     if (stream_->isKeyOnly() &&
         !(lookup.getKey().getDocKey().isInSystemEventCollection())) {
-        // Create an empty value to backfill with
-        item = std::make_unique<Item>(
-                lookup.getKey().getDocKey(), /* docKey */
-                0, /* flags */
-                0, /* expiry */
-                nullptr, /* value */
-                0, /* how much memory to allocate */
-                PROTOCOL_BINARY_RAW_BYTES, /* binary protocol */
-                0, /* cas */
-                lookup.getBySeqno(), /* seqNo */
-                lookup.getVBucketId());
-    } else {
-        auto gv = get(*vb, lookup, *stream_);
-        // If we could not retrieve the value or the Item seqNo does not match,
-        // return success so the stream continues onto backfilling from the
-        // storage.
-        if (gv.getStatus() != cb::engine_errc::success ||
-            gv.item->getBySeqno() != lookup.getBySeqno()) {
-            setStatus(cb::engine_errc::success);
-            return;
-        }
-        item = std::move(gv.item);
+        setStatus(cb::engine_errc::success);
+        return;
     }
+
+    auto gv = get(*vb, lookup, *stream_);
+    // If we could not retrieve the value or the Item seqNo does not match,
+    // return success so the stream continues onto backfilling from the
+    // storage.
+    if (gv.getStatus() != cb::engine_errc::success ||
+        gv.item->getBySeqno() != lookup.getBySeqno()) {
+        setStatus(cb::engine_errc::success);
+        return;
+    }
+    auto item = std::move(gv.item);
 
     // Perform the backfill and set status to key_already_exists if successful.
     // Otherwise pause stream backfill as op failed - not enough free memory
@@ -154,6 +146,13 @@ void DiskCallback::callback(GetValue& val) {
     // MB-26705: Make the backfilled item cold so ideally the consumer would
     // evict this before any cached item if they get into memory pressure.
     val.item->setFreqCounterValue(0);
+
+    // A KeyOnly scan returns the document's datatype without the value, but
+    // the datatype sent to a KeyOnly stream describes the (empty) payload.
+    // SystemEvents are read with their value, so keep their datatype.
+    if (stream_->isKeyOnly() && !val.item->getValue()) {
+        val.item->setDataType(PROTOCOL_BINARY_RAW_BYTES);
+    }
 
     if (!stream_->backfillReceived(std::move(val.item), BACKFILL_FROM_DISK)) {
         yield(); // Pause the backfill

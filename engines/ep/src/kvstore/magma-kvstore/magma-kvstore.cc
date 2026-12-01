@@ -2625,8 +2625,12 @@ ScanStatus MagmaKVStore::scanOne(
     }
 
     Slice value = valSlice;
-    // May need to now read the value
-    if (!value.Data()) {
+    // May need to now read the value. KEYS_ONLY doesn't need it, except for
+    // SystemEvents which always carry their value.
+    const bool needValue =
+            ctx.valFilter != ValueFilter::KEYS_ONLY ||
+            lookup.getKey().getDocKey().isInSystemEventCollection();
+    if (!value.Data() && needValue) {
         if (auto status = valueRead(value); !status.IsOK()) {
             logger->warn(
                     "MagmaKVStore::scan failed to read value - {} "

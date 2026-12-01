@@ -5107,6 +5107,138 @@ protected:
     }
 };
 
+/**
+ * A NO_VALUE (or NO_VALUE_WITH_UNDERLYING_DATATYPE) producer strips only the
+ * value. Every other piece of metadata a backfill sends must match what a
+ * producer which includes the value sends.
+ */
+TEST_P(SingleThreadedActiveStreamTest, BackfillNoValueKeepsMetadata) {
+    auto& vb = *store->getVBucket(vbid);
+
+    // k1 is written twice so its revSeqno is 2, the second write sets flags
+    // and an expiry. k2 is written then deleted.
+    const auto k1 = makeStoredDocKey("k1");
+    const auto k2 = makeStoredDocKey("k2");
+    const uint32_t flags = 0xcafef00d;
+    const auto expiry = gsl::narrow<uint32_t>(ep_real_time() + 3600);
+    store_item(vbid, k1, R"({"v":1})");
+    auto item = make_item(vbid, k1, R"({"v":2})", expiry);
+    item.setFlags(flags);
+    ASSERT_EQ(cb::engine_errc::success, store->set(item, cookie));
+    store_item(vbid, k2, R"({"v":1})");
+    delete_item(vbid, k2);
+    ASSERT_EQ(4, vb.getHighSeqno());
+
+    // Ensure new streams will backfill
+    stream->public_getOutstandingItems(vb);
+    removeCheckpoint(vb);
+
+    struct BackfilledMeta {
+        std::string key;
+        DcpResponse::Event event;
+        int64_t seqno;
+        uint64_t revSeqno;
+        uint64_t cas;
+        uint32_t flags;
+        uint32_t expiry;
+        protocol_binary_datatype_t datatype;
+        bool deleted;
+
+        std::string to_string() const {
+            return fmt::format(
+                    "{} {} seqno:{} rev:{} cas:{:#x} flags:{:#x} "
+                    "expiry:{} datatype:{} deleted:{}",
+                    key,
+                    event == DcpResponse::Event::Deletion ? "deletion"
+                                                          : "mutation",
+                    seqno,
+                    revSeqno,
+                    cas,
+                    flags,
+                    expiry,
+                    cb::mcbp::datatype::to_string(datatype),
+                    deleted);
+        }
+    };
+
+    auto backfill = [this, &vb](cb::mcbp::DcpOpenFlag openFlags) {
+        recreateProducerAndStream(vb, openFlags);
+        EXPECT_TRUE(stream->isBackfilling());
+        auto& bfm = producer->getBFM();
+        while (bfm.backfill() != backfill_finished) {
+        }
+        std::vector<BackfilledMeta> rv;
+        while (auto resp = stream->public_nextQueuedItem(*producer)) {
+            if (resp->getEvent() != DcpResponse::Event::Mutation &&
+                resp->getEvent() != DcpResponse::Event::Deletion) {
+                continue;
+            }
+            const auto& mutation = dynamic_cast<MutationResponse&>(*resp);
+            const auto& backfilled = *mutation.getItem();
+            rv.push_back({backfilled.getKey().to_string(),
+                          resp->getEvent(),
+                          backfilled.getBySeqno(),
+                          backfilled.getRevSeqno(),
+                          backfilled.getCas(),
+                          backfilled.getFlags(),
+                          backfilled.getExptime(),
+                          backfilled.getDataType(),
+                          backfilled.isDeleted()});
+        }
+        return rv;
+    };
+
+    const auto withValue = backfill(cb::mcbp::DcpOpenFlag::None);
+    const auto noValue = backfill(cb::mcbp::DcpOpenFlag::NoValue);
+    const auto noValueDatatype =
+            backfill(cb::mcbp::DcpOpenFlag::NoValueWithUnderlyingDatatype);
+
+    // The reference (value included) backfill sends k1 rev:2 and k2's delete
+    ASSERT_EQ(2, withValue.size());
+    EXPECT_EQ(DcpResponse::Event::Mutation, withValue[0].event);
+    EXPECT_EQ(2, withValue[0].seqno);
+    EXPECT_EQ(2, withValue[0].revSeqno);
+    EXPECT_EQ(flags, withValue[0].flags);
+    EXPECT_EQ(expiry, withValue[0].expiry);
+    EXPECT_EQ(DcpResponse::Event::Deletion, withValue[1].event);
+    EXPECT_EQ(4, withValue[1].seqno);
+    EXPECT_EQ(2, withValue[1].revSeqno);
+
+    auto compare = [&withValue](const std::vector<BackfilledMeta>& actual,
+                                bool expectUnderlyingDatatype) {
+        ASSERT_EQ(withValue.size(), actual.size());
+        for (size_t idx = 0; idx < withValue.size(); ++idx) {
+            const auto& exp = withValue[idx];
+            const auto& act = actual[idx];
+            CB_SCOPED_TRACE(fmt::format("\nexpected: {}\nactual:   {}",
+                                     exp.to_string(),
+                                     act.to_string()));
+            EXPECT_EQ(exp.key, act.key);
+            EXPECT_EQ(exp.event, act.event);
+            EXPECT_EQ(exp.seqno, act.seqno);
+            EXPECT_EQ(exp.revSeqno, act.revSeqno);
+            EXPECT_EQ(exp.cas, act.cas);
+            EXPECT_EQ(exp.flags, act.flags);
+            EXPECT_EQ(exp.expiry, act.expiry);
+            EXPECT_EQ(exp.deleted, act.deleted);
+            if (expectUnderlyingDatatype) {
+                EXPECT_EQ(exp.datatype, act.datatype);
+            } else {
+                EXPECT_EQ(PROTOCOL_BINARY_RAW_BYTES, act.datatype);
+            }
+        }
+    };
+
+    {
+        CB_SCOPED_TRACE("NoValue");
+        compare(noValue, false);
+    }
+    {
+        CB_SCOPED_TRACE("NoValueWithUnderlyingDatatype");
+        compare(noValueDatatype, true);
+    }
+}
+
 TEST_P(SingleThreadedActiveStreamTest,
        OSOBackfillResumesFromNextItemAfterPause) {
     if (ephemeral()) {
