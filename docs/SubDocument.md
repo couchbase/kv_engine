@@ -41,12 +41,20 @@ The sub-document API centers around several concepts:
 
 ## Document
 
-The document is the existing document the operation is executed
-against. The document should be a JSON object. Documents which are not
-JSON objects (i.e. arrays and primitives) are out-of-scope for this
-proposal. From the perspective of this API, the document simply needs to
-be valid JSON. From the perspective of everything else, it is simply a
-value in the key-value store.
+The document is the existing document the operation is executed against.
+From the perspective of this API, the document simply needs to be valid
+JSON. From the perspective of everything else, it is simply a value in
+the key-value store.
+
+The root of the document is typically a JSON object, but it may be any
+JSON value:
+
+- An object or an array: paths address the values within it. The array
+  commands operate on a root array when given an empty path.
+- A number, string, `true`, `false` or `null`: as it contains no other
+  values, every operation with a path (and every array command with an
+  empty path) fails with `STATUS_PATH_MISMATCH`. The whole document may
+  still be read or replaced with the whole document commands.
 
 ## Path
 
