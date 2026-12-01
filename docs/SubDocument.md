@@ -88,8 +88,13 @@ invalid, as is an empty component (such as `foo..bar`).
 
 To indicate the *last element* of an array, use the value -1 in
 brackets. Note that this is a special rule for accessing the last
-element of the array. Other negative values are invalid (or in the
-current implementation, treated the same as `-1`.
+element of the array. Other negative values are invalid.
+
+An array index must be -1 or a non-negative whole number, written
+without a sign or a decimal point. Anything else is invalid: for
+example `foo[]`, `foo[-2]`, `foo[+1]`, `foo[1.5]`, and an index
+which is too large to be represented as a signed integer (such as
+`foo[9223372036854775808]`).
 
 Paths must conform to two rules in order to be valid. First, they must
 properly escape any path-specific metacharacters; second, they must
