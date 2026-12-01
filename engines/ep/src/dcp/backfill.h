@@ -18,6 +18,23 @@
 
 #include <memory>
 
+class ActiveStream;
+
+/**
+ * Result of DCPBackfillIface::shouldCancel.
+ *
+ * `stream` is the (possibly null) shared_ptr obtained while evaluating the
+ * cancel condition. It is returned to the caller so that, if it happens to be
+ * the last reference, ~ActiveStream runs at a point of the caller's choosing.
+ * ~ActiveStream calls back into BackfillManager::removeBackfill (which takes
+ * BackfillManager::lock), so the caller must not drop this while holding that
+ * lock.
+ */
+struct BackfillShouldCancelResult {
+    bool cancel{false};
+    std::shared_ptr<ActiveStream> stream;
+};
+
 /**
  * Indicates the status of the backfill that is run
  */
@@ -71,9 +88,13 @@ struct DCPBackfillIface {
     virtual void cancel() = 0;
 
     /**
-     * @returns true if the backfill task should be cancelled
+     * Check if the backfill task should be cancelled.
+     *
+     * @returns result.cancel true if the backfill should be cancelled, and
+     *          result.stream which the caller must release only once it is
+     *          safe to destruct the stream (see BackfillShouldCancelResult).
      */
-    virtual bool shouldCancel() = 0;
+    [[nodiscard]] virtual BackfillShouldCancelResult shouldCancel() = 0;
 
     /**
      * Get the u64 value which uniquely identifies this object
