@@ -6139,6 +6139,126 @@ TEST_P(SingleThreadedActiveStreamTest, MB_53806) {
     EXPECT_EQ(backfill_finished, bfm.backfill());
 }
 
+/**
+ * MB-75727: Test that a stream can be destroyed from within shouldCancel.
+ *
+ * BackfillManager::backfill() (with the backfill buffer full) calls
+ * shouldCancel() with BackfillManager::lock held, and shouldCancel() takes a
+ * temporary strong reference to the stream. If that becomes the last reference
+ * then ~ActiveStream calls BackfillManager::removeBackfill(), which must not
+ * happen while BackfillManager::lock is held (self-deadlock).
+ */
+TEST_P(SingleThreadedActiveStreamTest, StreamDestroyedInShouldCancel) {
+    if (!persistent()) {
+        GTEST_SKIP() << "Needs a disk backfill";
+    }
+
+    /**
+     * An ActiveStream whose isActive() runs a one-shot hook. Used to emulate
+     * another thread dropping a reference to the stream at a specific moment.
+     */
+    class IsActiveHookStream : public MockActiveStream {
+    public:
+        using MockActiveStream::MockActiveStream;
+
+        bool isActive() const override {
+            if (auto hook = std::exchange(isActiveHook, {})) {
+                hook();
+            }
+            return MockActiveStream::isActive();
+        }
+
+        mutable std::function<void()> isActiveHook;
+    };
+
+    auto& vb = *engine->getVBucket(vbid);
+    ASSERT_EQ(0, vb.getHighSeqno());
+    const auto keyA = makeStoredDocKey("keyA");
+    const auto keyB = makeStoredDocKey("keyB");
+    const auto keyC = makeStoredDocKey("keyC");
+    for (const auto& key : {keyA, keyB, keyC}) {
+        store_item(vbid, key, "value");
+    }
+    ASSERT_EQ(3, vb.getHighSeqno());
+
+    // Force a disk backfill: drop the fixture's DCP cursor and move the
+    // persistence cursor to a new checkpoint.
+    stream.reset();
+    producer.reset();
+    auto& manager = *vb.checkpointManager;
+    manager.createNewCheckpoint();
+    flushVBucketToDiskIfPersistent(vbid, 3 /*expected_num_flushed*/);
+    ASSERT_EQ(1, manager.getNumCheckpoints());
+
+    producer = std::make_shared<MockDcpProducer>(*engine,
+                                                 cookie,
+                                                 "test_producer->test_consumer",
+                                                 cb::mcbp::DcpOpenFlag::None,
+                                                 false /*startTask*/);
+    producer->createCheckpointProcessorTask();
+
+    auto hookStream = std::make_shared<IsActiveHookStream>(
+            engine.get(),
+            producer,
+            cb::mcbp::DcpAddStreamFlag::None,
+            0 /*opaque*/,
+            vb,
+            0 /*st_seqno*/,
+            ~0ULL /*en_seqno*/,
+            0 /*vb_uuid*/,
+            0 /*snap_start_seqno*/,
+            ~0ULL /*snap_end_seqno*/);
+    hookStream->setActive();
+    ASSERT_TRUE(hookStream->isBackfilling());
+    {
+        auto base = std::static_pointer_cast<ActiveStream>(hookStream);
+        producer->updateStreamsMap(vbid,
+                                   hookStream->getStreamId(),
+                                   base,
+                                   DcpProducer::AllowSwapInStreamMap::No);
+    }
+
+    auto& bfm = dynamic_cast<MockDcpBackfillManager&>(producer->getBFM());
+    ASSERT_EQ(1, bfm.getNumBackfills());
+
+    // Run the backfill until the buffer is full; the backfill yields and goes
+    // back on activeBackfills.
+    bfm.setBackfillBufferSize(1);
+    ASSERT_EQ(backfill_success, bfm.backfill());
+    ASSERT_TRUE(bfm.getBackfillBufferFullStatus());
+    ASSERT_EQ(1, bfm.getNumBackfills());
+
+    // Close the stream. It is dead and removed from the producer but its
+    // backfillUID is still set, so ~ActiveStream will call removeBackfill.
+    ASSERT_EQ(cb::engine_errc::success,
+              producer->closeStream(0 /*opaque*/, vbid, {}));
+    ASSERT_EQ(nullptr, producer->findStream(vbid));
+    ASSERT_EQ(1, bfm.getNumBackfills());
+    // Backfills only hold weak_ptrs; the test now has the only strong ref.
+    ASSERT_EQ(1, hookStream.use_count());
+
+    // Closing the stream released its buffered bytes; keep the buffer full
+    // (as other streams of the producer would) so backfill() takes the
+    // shouldCancel path.
+    producer->recordBackfillManagerBytesRead(1);
+    ASSERT_TRUE(bfm.getBackfillBufferFullStatus());
+
+    // When shouldCancel() calls isActive(), drop the test's reference so the
+    // temporary in shouldCancel() is the last one.
+    bool hookRan = false;
+    hookStream->isActiveHook = [&hookStream, &hookRan]() {
+        hookRan = true;
+        EXPECT_EQ(2, hookStream.use_count());
+        hookStream.reset();
+    };
+
+    EXPECT_EQ(backfill_success, bfm.backfill());
+    EXPECT_TRUE(hookRan);
+    EXPECT_EQ(nullptr, hookStream);
+    // The dead stream's backfill is cancelled and removed.
+    EXPECT_EQ(0, bfm.getNumBackfills());
+}
+
 TEST_P(SingleThreadedActiveStreamTest, ReadyQLimit) {
     auto& vb = *engine->getVBucket(vbid);
     ASSERT_EQ(0, vb.getHighSeqno());
