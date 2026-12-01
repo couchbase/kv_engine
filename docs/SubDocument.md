@@ -78,6 +78,10 @@ components, with each component separated by a dot. For array elements,
 square brackets should be placed *immediately* after the path
 indicating the array itself.
 
+Whitespace is significant: it is part of the key it appears in, so a
+path consisting of a space followed by `foo` refers to the key `" foo"`,
+not `"foo"`.
+
 For compatibility with existing clients, a dot directly before an array
 index is tolerated and ignored, so `foo.[0]` is equivalent to `foo[0]`,
 and `[0].[1].[2]` is equivalent to `[0][1][2]` (index 2 of the array at
@@ -365,12 +369,22 @@ value of true.
 
 #### Creating missing documents
 
-For mutation commands, specifying the doc flag `MKDOC` will
-create the document if it does not exist, *and* if the operation
-would have succeeded if the document had existed, but was empty,
-containing only the bare root object: either a bare dict (`{}`) or a bare
-array (`[]`). The server will intelligently determine what the actual
-root object is based on the command passed and the path syntax itself.
+For mutation commands, specifying the doc flag `MKDOC` will create
+the document if it does not exist, *and* if the operation would have
+succeeded if the document had existed, but was empty, containing only
+the bare root object: either a bare dict (`{}`) or a bare array (`[]`).
+The server determines the root from the command and the path (of the
+first operation in a multi-mutation): the root is an array if the path
+starts with an array index, or if the path is empty and the command is
+`ARRAY_PUSH_FIRST`, `ARRAY_PUSH_LAST` or `ARRAY_ADD_UNIQUE`. Otherwise
+the root is a dictionary. As whitespace is part of the first key, it
+isn't skipped. For example (path, quoted here to show the whitespace ->
+root):
+
+    "[0].foo"     array
+    "foo"         dictionary
+    "foo[0]"      dictionary (foo is an array within it)
+    " [0].foo"    dictionary (the first key is a space)
 
 For example, performing a `DICT_UPSERT` with a path of `foo`
 would succeed on an empty dictionary (`{}`), and performing an
