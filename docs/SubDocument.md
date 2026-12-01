@@ -134,6 +134,29 @@ component of the path is the XATTR key (X-Key), which does not support
 backtick-escaping of path-meta-characters; see `docs/ExtendedAttributes.md`
 for the X-Key naming rules.
 
+A path component is written as the contents of a JSON string: a `"`
+or a control character (U+0000 to U+001F) must be escaped, and the
+escapes `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r` and `\t` may be used.
+`\u` escapes are not supported in paths, and a path containing one is
+invalid.
+
+The keys in the document are compared with the path component with the
+escapes decoded on both sides, so a key is found even if it's written
+with a different (but equivalent) escape than in the path. When a key
+is created (by a dictionary command, or for an intermediate path with
+`MKDIR_P`), it is written to the document as written in the path. For
+example (path component, and keys in the document it refers to):
+
+    a\/b     "a/b", "a\/b", "a\u002fb"
+    a\n      "a\n", "a\u000a"            (a, newline)
+    \"q\"    "\"q\"", "\u0022q\u0022"
+    a\\n     "a\\n", "a\u005cn"          (a, backslash, n)
+
+A key in the document containing an escaped NUL (`\u0000`) or an
+unpaired surrogate (such as `\ud800`) can't be decoded, so it can't be
+referred to with a path. Such keys are ignored when looking up the other
+keys in the same object.
+
 In the document
 
     {
