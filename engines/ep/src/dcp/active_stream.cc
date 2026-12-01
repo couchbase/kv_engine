@@ -752,7 +752,6 @@ void ActiveStream::completeOSOBackfill(uint64_t maxScanSeqno,
                           runtime,
                           diskBytesRead,
                           keysScanned);
-    firstMarkerSent = true;
 }
 
 void ActiveStream::snapshotMarkerAckReceived() {
@@ -2704,6 +2703,11 @@ void ActiveStream::completeBackfillInner(
 
             pushToReadyQ(std::make_unique<OSOSnapshot>(
                     opaque_, vb_, sid, OSOSnapshot::End{}));
+
+            // Set before isBackfillTaskRunning is cleared as the stream can
+            // move to InMemory once the flag is cleared, and snapshot() then
+            // reads firstMarkerSent.
+            firstMarkerSent = true;
         }
 
         // Set back to 0 so we disable explicit clean-up.

@@ -594,6 +594,41 @@ TEST_P(CollectionsOSODcpTest, transition_to_memory_MB_38999) {
     EXPECT_EQ(5, producers->last_byseqno);
 }
 
+// MB-75758: Confirm that the first in-memory snapshot marker starts at its
+// checkpoint, and not at seqno 0 when the stream moves to InMemory before
+// completeOSOBackfill returns.
+TEST_P(CollectionsOSODcpTest, FirstMemoryMarkerBeforeOSOBackfillReturns) {
+    store_item(vbid, makeStoredDocKey("k1"), "v1");
+    flush_vbucket_to_disk(vbid, 1);
+
+    resetEngineAndWarmup();
+
+    createDcpObjects({{R"({"collections":["0"]})"}}, OutOfOrderSnapshots::Yes);
+
+    // In-memory only item, sent after the OSO snapshot
+    store_item(vbid, makeStoredDocKey("k2"), "v2");
+
+    auto stream = std::dynamic_pointer_cast<MockActiveStream>(
+            producer->findStream(vbid));
+    ASSERT_TRUE(stream);
+
+    // Fake the window between isBackfillTaskRunning being cleared and
+    // completeOSOBackfill returning. The hook runs before the flag is cleared,
+    // so clear it here and then step the OSO snapshot which moves the stream to
+    // InMemory.
+    stream->setCompleteBackfillHook([this, &as = *stream]() {
+        as.public_setBackfillTaskRunning(false);
+        stepAndExpect(cb::mcbp::ClientOpcode::DcpOsoSnapshot);
+        stepAndExpect(cb::mcbp::ClientOpcode::DcpMutation);
+        stepAndExpect(cb::mcbp::ClientOpcode::DcpOsoSnapshot);
+        notifyAndStepToCheckpoint();
+    });
+    runBackfill();
+
+    // After warmup the open checkpoint starts at the high seqno (1)
+    EXPECT_EQ(1, producers->last_snap_start_seqno);
+}
+
 // OSO + StreamID enabled
 TEST_P(CollectionsOSODcpTest, basic_with_stream_id) {
     // Write to default collection and deliberately not in lexicographical order
