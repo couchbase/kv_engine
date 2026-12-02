@@ -611,13 +611,6 @@ void KVBucket::getValue(Item& it) {
                       ->get(DiskDocKey{it}, it.getVBucketId());
 
     if (gv.getStatus() != cb::engine_errc::success) {
-        // Cannot continue to pre_expiry, log this failed get and return
-        EP_LOG_WARN(
-                "KVBucket::getValue failed get for item {}, it.seqno:{}, "
-                "status:{}",
-                it.getVBucketId(),
-                it.getBySeqno(),
-                gv.getStatus());
         return;
     } else if (!gv.item->isDeleted()) {
         it.replaceValue(gv.item->getValue().get());
