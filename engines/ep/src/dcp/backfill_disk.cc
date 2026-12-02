@@ -51,6 +51,10 @@ GetValue CacheCallback::get(VBucket& vb,
 }
 
 void CacheCallback::callback(CacheLookup& lookup) {
+    // SystemEvents aren't stored in the HashTable, the KVStore scans don't
+    // look them up in the cache.
+    Expects(!lookup.getKey().getDocKey().isInSystemEventCollection());
+
     auto stream_ = streamPtr.lock();
     if (!stream_) {
         setStatus(cb::engine_errc::stream_not_found);
@@ -84,8 +88,7 @@ void CacheCallback::callback(CacheLookup& lookup) {
     // from the stored metadata (revSeqno, cas, flags, expiry, deleted...) and
     // DiskCallback pushes it to the stream with no value. The KVStore scans
     // skip reading the value for ValueFilter::KEYS_ONLY.
-    if (stream_->isKeyOnly() &&
-        !(lookup.getKey().getDocKey().isInSystemEventCollection())) {
+    if (stream_->isKeyOnly()) {
         setStatus(cb::engine_errc::success);
         return;
     }
