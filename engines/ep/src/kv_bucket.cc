@@ -151,6 +151,8 @@ public:
             store.setMonitorTaskInterval(std::chrono::seconds(value));
         } else if (key == "fragmentation_backpressure_min_quota") {
             store.setFragmentationBackpressureMinQuota(value);
+        } else if (key == "compaction_max_concurrent_tasks") {
+            store.setCompactionMaxConcurrentTasks(value);
         } else {
             EP_LOG_WARN("Failed to change value for unknown variable, {}", key);
         }
@@ -193,7 +195,8 @@ public:
             store.setCheckpointMemoryRecoveryUpperMark(value);
         } else if (key == "checkpoint_memory_recovery_lower_mark") {
             store.setCheckpointMemoryRecoveryLowerMark(value);
-        } else if (key == "compaction_max_concurrent_ratio") {
+        } else if (key == "compaction_max_concurrent_ratio" ||
+                   key == "magma_compaction_max_concurrent_ratio") {
             store.setCompactionMaxConcurrency(value);
         } else if (key == "mutation_mem_ratio") {
             store.setMutationMemRatio(value);
@@ -394,9 +397,24 @@ KVBucket::KVBucket(EventuallyPersistentEngine& theEngine)
             "bfilter_residency_threshold",
             std::make_unique<EPStoreValueChangeListener>(*this));
 
-    compactionMaxConcurrency = config.getCompactionMaxConcurrentRatio();
+    // Magma has its own, lower, ratio (MB-75438); see
+    // EPBucket::updateCompactionConcurrency.
+    if (config.getBackendString() == "magma") {
+        compactionMaxConcurrency =
+                config.getMagmaCompactionMaxConcurrentRatio();
+        config.addValueChangedListener(
+                "magma_compaction_max_concurrent_ratio",
+                std::make_unique<EPStoreValueChangeListener>(*this));
+    } else {
+        compactionMaxConcurrency = config.getCompactionMaxConcurrentRatio();
+        config.addValueChangedListener(
+                "compaction_max_concurrent_ratio",
+                std::make_unique<EPStoreValueChangeListener>(*this));
+    }
+
+    compactionMaxConcurrentTasks = config.getCompactionMaxConcurrentTasks();
     config.addValueChangedListener(
-            "compaction_max_concurrent_ratio",
+            "compaction_max_concurrent_tasks",
             std::make_unique<EPStoreValueChangeListener>(*this));
 
     config.addValueChangedListener(

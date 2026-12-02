@@ -2899,9 +2899,9 @@ TEST_P(EPBucketTest, ScheduleCompactionReschedules) {
 TEST_P(EPBucketTest, MB50555_ScheduleCompactionEnforceConcurrencyLimit) {
     auto* mockEPBucket = dynamic_cast<MockEPBucket*>(engine->getKVBucket());
 
-    // Change compaction concurrency ratio to a very low value so we only allow
-    // a single compactor task to run at once.
-    engine->getConfiguration().setCompactionMaxConcurrentRatio(0.0001f);
+    // Limit compaction concurrency so we only allow a single compactor task
+    // to run at once.
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(1);
 
     // Schedule the first vb compaction. This should be ready to run
     // on an executor thread.
@@ -3058,9 +3058,9 @@ public:
 TEST_P(EPBucketTest, ScheduleCompactionEnforceConcurrencyLimitReusingTasks) {
     auto* mockEPBucket = dynamic_cast<MockEPBucket*>(engine->getKVBucket());
 
-    // Change compaction concurrency ratio to a very low value so we only allow
-    // a single compactor task to run at once.
-    engine->getConfiguration().setCompactionMaxConcurrentRatio(0.0001f);
+    // Limit compaction concurrency so we only allow a single compactor task
+    // to run at once.
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(1);
 
     // Schedule the first vb compaction. This should be ready to run
     // on an executor thread.
@@ -3124,9 +3124,9 @@ TEST_P(EPBucketTest, ScheduleCompactionEnforceConcurrencyLimitReusingTasks) {
 TEST_P(EPBucketTest, MB50941_ScheduleCompactionEnforceConcurrencyLimit) {
     auto* mockEPBucket = dynamic_cast<MockEPBucket*>(engine->getKVBucket());
 
-    // Change compaction concurrency ratio to a very low value so we only allow
-    // a single compactor task to run at once.
-    engine->getConfiguration().setCompactionMaxConcurrentRatio(0.0001f);
+    // Limit compaction concurrency so we only allow a single compactor task
+    // to run at once.
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(1);
 
     // Schedule the first vb compaction. This should be ready to run
     // on an executor thread.

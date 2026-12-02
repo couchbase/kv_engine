@@ -1291,8 +1291,32 @@ void EPBucket::updateCompactionConcurrency() {
     //    (Note Magma handles its own compaction and hence
     //    isn't directly subject to this case).
     //
+    // 3. For Magma, background compaction runs on Magma's own
+    //    threads, so the tasks limited here are mostly the
+    //    explicit range compactions which purge a dropped
+    //    collection (one per vBucket). Each one generates
+    //    compaction work inside Magma, so running many at once
+    //    can saturate Magma's compactor threads and the disk,
+    //    slowing the flushers. Magma therefore uses its own, lower,
+    //    magma_compaction_max_concurrent_ratio (see MB-75438), with a
+    //    floor of two tasks so smaller nodes keep the concurrency
+    //    the previous default gave them, and larger nodes scale with
+    //    shard count from there.
+    //
     // We therefore limit the number of concurrent compactors
     // in the following (somewhat non-scientific way).
+
+    const auto maxConcurrentAuxIOTasks = ExecutorPool::get()->getNumAuxIO();
+
+    // An explicit task limit overrides both the workload pattern and the
+    // ratio below. It is still bounded so at least one task runs and at
+    // least one AuxIO slot remains for other tasks.
+    if (const size_t overrideTasks = compactionMaxConcurrentTasks;
+        overrideTasks != 0) {
+        compactionSemaphore->setCapacity(std::clamp(
+                overrideTasks, size_t(1), maxConcurrentAuxIOTasks - size_t(1)));
+        return;
+    }
 
     if (engine.getWorkLoadPolicy().getWorkLoadPattern() == READ_HEAVY) {
         // only allow one compaction task if the workload is read heavy
@@ -1302,7 +1326,6 @@ void EPBucket::updateCompactionConcurrency() {
 
     const auto maxConcurrentWriterTasks = std::min(
             ExecutorPool::get()->getNumWriters(), vbMap.getNumShards());
-    const auto maxConcurrentAuxIOTasks = ExecutorPool::get()->getNumAuxIO();
     const auto compactionConcurrentTaskLimit =
             std::min(maxConcurrentWriterTasks, maxConcurrentAuxIOTasks);
 
@@ -1315,11 +1338,18 @@ void EPBucket::updateCompactionConcurrency() {
     // compaction tasks on the AuxIO pool we don't want to saturate disk
     // if we have few writers, and we don't want to saturate the AuxIO
     // pool if we have more writers.
+    //
+    // At least one task must be allowed to run. Magma uses a floor of two
+    // (see (3) above), reduced if needed to stay within the max.
+    const size_t maxTasks = maxConcurrentAuxIOTasks - size_t(1);
+    const size_t floorTasks =
+            engine.getConfiguration().getBackendString() == "magma" ? 2 : 1;
+    const size_t minTasks = std::max(size_t(1), std::min(floorTasks, maxTasks));
     const auto maxConcurrentCompactTasks =
             std::clamp(static_cast<size_t>(compactionConcurrentTaskLimit *
                                            compactionMaxConcurrency),
-                       size_t(1), // min of one task must be allowed to run
-                       maxConcurrentAuxIOTasks - size_t(1) /* max */);
+                       minTasks,
+                       maxTasks);
 
     compactionSemaphore->setCapacity(maxConcurrentCompactTasks);
 }

@@ -43,7 +43,12 @@ protected:
 
         auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
         engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
-        engine->getConfiguration().setCompactionMaxConcurrentRatio(1.0);
+        if (isMagma()) {
+            engine->getConfiguration().setMagmaCompactionMaxConcurrentRatio(
+                    1.0);
+        } else {
+            engine->getConfiguration().setCompactionMaxConcurrentRatio(1.0);
+        }
         mockEP.public_updateCompactionConcurrency();
         ASSERT_GT(mockEP.public_getCompactionSemaphore().getCapacity(), 1)
                 << "Require more compactionSemaphore capacity greater than 1 "
