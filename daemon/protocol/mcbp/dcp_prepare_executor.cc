@@ -29,8 +29,8 @@ void dcp_prepare_executor(Cookie& cookie) {
 
         if (cb::mcbp::datatype::is_xattr(datatype)) {
             const char* payload = reinterpret_cast<const char*>(value.data());
-            cb::xattr::Blob blob({const_cast<char*>(payload), value.size()},
-                                 cb::mcbp::datatype::is_snappy(datatype));
+            const cb::xattr::Blob blob({payload, value.size()},
+                                       cb::mcbp::datatype::is_snappy(datatype));
             if (blob.get_system_size() > cb::limits::PrivilegedBytes) {
                 ret = cb::engine_errc::too_big;
             }

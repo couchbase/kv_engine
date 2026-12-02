@@ -204,8 +204,9 @@ protected:
      *
      * @param xattrList list of XATTR key / value pairs to store.
      * @param compressValue Should the value be compress before being sent?
+     * @return The CAS and seqno of the stored document
      */
-    void setBodyAndXattr(
+    MutationInfo setBodyAndXattr(
             const std::string& startValue,
             std::initializer_list<std::pair<const std::string, std::string>>
                     xattrList,

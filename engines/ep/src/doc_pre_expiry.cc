@@ -19,13 +19,10 @@ std::string document_pre_expiry(std::string_view view, uint8_t datatype) {
         return {};
     }
 
-    // Operate on a copy
-    cb::char_buffer payload{const_cast<char*>(view.data()), view.size()};
-    cb::xattr::Blob originalBlob(payload,
-                                 cb::mcbp::datatype::is_snappy(datatype));
-    auto copy = cb::xattr::Blob(originalBlob);
-    copy.prune_user_keys();
-    const auto final = copy.finalize();
+    // The Blob operates on a copy; the view is not modified
+    cb::xattr::Blob blob(view, cb::mcbp::datatype::is_snappy(datatype));
+    blob.prune_user_keys();
+    const auto final = blob.finalize();
 
     if (final.empty()) {
         // The old payload only contained user xattrs and

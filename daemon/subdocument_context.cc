@@ -240,11 +240,14 @@ std::string SubdocExecutionContext::macroToString(
 
 cb::engine_errc SubdocExecutionContext::pre_link_document(item_info& info) {
     if (do_macro_expansion && cb::mcbp::datatype::is_xattr(info.datatype)) {
-        cb::char_buffer blob_buffer{static_cast<char*>(info.value[0].iov_base),
-                                    info.value[0].iov_len};
         // Subdoc operates on inflated versions of the document
         Expects(!cb::mcbp::datatype::is_snappy(info.datatype));
-        cb::xattr::Blob xattr_blob(blob_buffer, false);
+        // The macros are substituted in place in the item's value. That is
+        // fine as it is the newly created item which isn't linked yet.
+        // The Blob is only used to locate the values (it is read-only);
+        // the bytes are written through doc.
+        auto* doc = static_cast<char*>(info.value[0].iov_base);
+        const cb::xattr::Blob xattr_blob({doc, info.value[0].iov_len}, false);
 
         // The same xattr key may be used multiple times in the
         // spec. Loop over the xattr spec and pick out the keys we
@@ -271,8 +274,9 @@ cb::engine_errc SubdocExecutionContext::pre_link_document(item_info& info) {
                 // the macro.
                 continue;
             }
-            auto value = cb::char_buffer{const_cast<char*>(view.data()),
-                                         view.size()};
+            // Locate the same bytes in the item's value by their offset
+            const auto offset = view.data() - xattr_blob.data();
+            auto value = cb::char_buffer{doc + offset, view.size()};
 
             // Replace the CAS
             if (containsMacro(cb::xattr::macros::CAS)) {
@@ -591,10 +595,9 @@ std::string_view SubdocExecutionContext::get_xtoc_vattr() {
     }
     if (xtoc_vattr.empty()) {
         const auto bodyoffset = cb::xattr::get_body_offset(in_doc.view);
-        cb::char_buffer blob_buffer{const_cast<char*>(in_doc.view.data()),
-                                    bodyoffset};
-        cb::xattr::Blob xattr_blob(blob_buffer,
-                                   cb::mcbp::datatype::is_snappy(in_datatype));
+        const cb::xattr::Blob xattr_blob(
+                in_doc.view.substr(0, bodyoffset),
+                cb::mcbp::datatype::is_snappy(in_datatype));
 
         nlohmann::json arr = nlohmann::json::array();
         for (const auto [key, value] : xattr_blob) {
@@ -1029,18 +1032,14 @@ void SubdocExecutionContext::do_xattr_delete_phase() {
     // We need to remove the user keys from the Xattrs and rebuild the document
 
     const auto bodyoffset = cb::xattr::get_body_offset(in_doc.view);
-    cb::char_buffer blob_buffer{(char*)in_doc.view.data(), bodyoffset};
-
-    const cb::xattr::Blob xattr_blob(blob_buffer, false);
-
-    // The backing store for the blob is currently witin the actual
-    // document.. create a copy we can use for replace.
-    cb::xattr::Blob copy(xattr_blob);
+    // The Blob operates on a copy; in_doc is not modified (it is used
+    // as the backing store for the body when we rewrite the document)
+    cb::xattr::Blob xattr_blob(in_doc.view.substr(0, bodyoffset), false);
 
     // Remove the user xattrs so we're just left with system xattrs
-    copy.prune_user_keys();
+    xattr_blob.prune_user_keys();
 
-    rewrite_in_document(copy.finalize(), in_doc.view.substr(bodyoffset));
+    rewrite_in_document(xattr_blob.finalize(), in_doc.view.substr(bodyoffset));
 }
 
 void SubdocExecutionContext::do_xattr_phase() {
@@ -1075,8 +1074,8 @@ void SubdocExecutionContext::do_xattr_phase() {
         bodyoffset = cb::xattr::get_body_offset(in_doc.view);
     }
 
-    cb::char_buffer blob_buffer{(char*)in_doc.view.data(), (size_t)bodyoffset};
-    xattr_buffer = cb::xattr::Blob(blob_buffer, false).to_string();
+    xattr_buffer = cb::xattr::Blob(in_doc.view.substr(0, bodyoffset), false)
+                           .to_string();
 
     MemoryBackedBuffer body{
             {in_doc.view.data() + bodyoffset, in_doc.view.size() - bodyoffset}};

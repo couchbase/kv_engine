@@ -217,36 +217,16 @@ cb::engine_errc RemoveCommandContext::sendResponse() {
 
 cb::engine_errc RemoveCommandContext::rebuildXattr() {
     if (cb::mcbp::datatype::is_xattr(existing_datatype)) {
-        // Create a const blob of the incoming data, which may decompress it
+        // Create a blob of the incoming data, which may decompress it
         // Note when writing back the xattrs (if any remain) the snappy bit is
         // never reset, so no need to remember if we did decompress.
-
-        auto view = existing->getValueView();
-        const cb::xattr::Blob existingData(
-                {const_cast<char*>(view.data()), view.size()},
-                cb::mcbp::datatype::is_snappy(existing_datatype));
-
-        // We can't modify the item as when we try to replace the item it
-        // may fail due to a race condition (writing back into the existing
-        // item). Create a temporary copy of the current value and prune that.
-        // Given that we're only going to (potentially) remove data in the xattr
-        // blob, it will only _shrink_ in size so we  don't need to pass on the
-        // allocator to the blob
-        xattr_buffer.reset(new char[existingData.size()]);
-        std::copy_n(
-                existingData.data(), existingData.size(), xattr_buffer.get());
-
-        // Now prune the copy
-        cb::xattr::Blob blob({xattr_buffer.get(), existingData.size()},
-                             false /* data is not compressed*/);
+        // The Blob never modifies the existing item; pruning operates on a
+        // private copy.
+        cb::xattr::Blob blob(existing->getValueView(),
+                             cb::mcbp::datatype::is_snappy(existing_datatype));
         blob.prune_user_keys();
-        xattr = blob.finalize();
-        if (!xattr.empty() && (xattr.data() != xattr_buffer.get())) {
-            throw std::logic_error(
-                    "RemoveCommandContext::rebuildXattr: Internal error. No "
-                    "reallocations should happend when pruning user "
-                    "attributes");
-        }
+        xattr_buffer = std::string{blob.finalize()};
+        xattr = xattr_buffer;
     }
 
     if (!xattr.empty()) {

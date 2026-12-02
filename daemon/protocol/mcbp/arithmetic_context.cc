@@ -130,8 +130,7 @@ cb::engine_errc ArithmeticCommandContext::allocateNewItem() {
     auto xattrs = old_item->getExtendedAttributes();
     size_t priv_bytes = 0;
     if (!xattrs.empty()) {
-        cb::xattr::Blob blob({const_cast<char*>(xattrs.data()), xattrs.size()},
-                             false);
+        const cb::xattr::Blob blob(xattrs, false);
         priv_bytes = blob.get_system_size();
         datatype |= PROTOCOL_BINARY_DATATYPE_XATTR;
     }

@@ -1225,8 +1225,9 @@ uint64_t Manifest::getSeqnoFromXattr(const Item& item) {
     Expects(!cb::mcbp::datatype::is_snappy(item.getDataType()));
 
     // pull out the stashed seqno which the VB:Manifest needs
-    cb::xattr::Blob xattr({const_cast<char*>(item.getData()), item.getNBytes()},
-                          cb::mcbp::datatype::is_snappy(item.getDataType()));
+    const cb::xattr::Blob xattr(
+            {item.getData(), item.getNBytes()},
+            cb::mcbp::datatype::is_snappy(item.getDataType()));
 
     auto value = xattr.get(LegacyXattrKey);
     auto legacy = nlohmann::json::parse(value.begin(), value.end());

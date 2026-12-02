@@ -332,6 +332,26 @@ TEST_P(ItemPruneTest, testPruneSystemXattrsAndDatatype) {
     EXPECT_TRUE(valueData == item->getValueView());
 }
 
+/// removeSystemXattrs() on a value without system xattrs: nothing is pruned,
+/// so the xattr Blob still refers to the old value when setData() replaces
+/// it (the Blob must not be used after that).
+TEST_P(ItemPruneTest, testPruneSystemXattrsNoSystemXattrs) {
+    auto data = createXattrValue(valueData, false /* withSystemKey */);
+    protocol_binary_datatype_t datatype =
+            (PROTOCOL_BINARY_DATATYPE_JSON | PROTOCOL_BINARY_DATATYPE_XATTR);
+    item = make_STRCPtr<Item>(
+            makeStoredDocKey("key"), 0, 0, data.data(), data.size(), datatype);
+    maybeCompress();
+
+    item->removeSystemXattrs();
+    auto newDatatype = item->getDataType();
+    EXPECT_TRUE(cb::mcbp::datatype::is_json(newDatatype));
+    // The user xattrs remain
+    EXPECT_TRUE(cb::mcbp::datatype::is_xattr(newDatatype));
+    EXPECT_FALSE(cb::mcbp::datatype::is_snappy(newDatatype));
+    EXPECT_TRUE(data == item->getValueView());
+}
+
 TEST_P(ItemPruneTest, testPruneValue) {
     item->removeBodyAndOrXattrs(
             IncludeValue::No, IncludeXattrs::Yes, IncludeDeletedUserXattrs::No);
