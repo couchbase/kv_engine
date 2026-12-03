@@ -37,9 +37,16 @@ using CheckpointList = boost::container::list<std::unique_ptr<Checkpoint>>;
 // de-duplication.  We template the list on a queued_item and our own
 // memory allocator which allows memory usage to be tracked.
 // Boost list rather than std list for the same reason as for CheckpointList.
+//
+// The allocator's byte counter is atomic. Items expelled from a checkpoint
+// leave CM::queueLock in a CheckpointQueue that shares the checkpoint's
+// allocator (and so its counter) and are deallocated without the lock, which
+// can run concurrently with allocations into the checkpoint under lock.
+using CheckpointQueueAllocator =
+        MemoryTrackingAllocator<queued_item,
+                                cb::AtomicNonNegativeCounter<size_t>>;
 using CheckpointQueue =
-        boost::container::list<queued_item,
-                               MemoryTrackingAllocator<queued_item>>;
+        boost::container::list<queued_item, CheckpointQueueAllocator>;
 
 class Vbid;
 

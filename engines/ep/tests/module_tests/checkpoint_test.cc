@@ -4505,6 +4505,115 @@ TEST_P(CheckpointTest, ExpelCursor_Removed) {
     EXPECT_EQ(1, manager->getNumCursors());
 }
 
+// The items expelled from a checkpoint must be handed out of the locked
+// "extract" step of ItemExpel in O(1), ie by passing the ownership of the
+// existing queue nodes. Before the fix the expelled CheckpointQueue was
+// move-assigned (under CM::queueLock) to a default-constructed queue. As the
+// two queue allocators compare unequal that was a per-element allocation of a
+// new node, followed by the per-element release of the original node - all
+// under lock.
+//
+// The test verifies that at ItemExpel the nodes of the expelled items are
+// still allocated (and accounted in the checkpoint's queue allocator) when the
+// lock is released, and that they are released only by the lock-free
+// deallocation step.
+TEST_P(CheckpointTest, Expel_QueueNodesNotReallocatedUnderLock) {
+    expelCursorSetup();
+    // [e:1001 cs:1001 m:1001 m:1002)
+    //                        ^
+    const auto& checkpoint =
+            CheckpointManagerTestIntrospector::public_getOpenCheckpoint(
+                    *manager);
+    const size_t numNodes = 4;
+    const size_t numExpelled = 2;
+    const auto initialAllocatorBytes = checkpoint.getWriteQueueAllocatorBytes();
+    ASSERT_GT(initialAllocatorBytes, 0);
+    ASSERT_EQ(0, initialAllocatorBytes % numNodes);
+    const auto nodeSize = initialAllocatorBytes / numNodes;
+    const auto initialQueueOverhead = checkpoint.getMemOverheadQueue();
+    ASSERT_EQ(numNodes * Checkpoint::per_item_queue_overhead,
+              initialQueueOverhead);
+
+    bool hookExecuted = false;
+    manager->expelExtractedHook = [&]() {
+        hookExecuted = true;
+        // Items extracted and lock released. The queue-overhead stat has
+        // already been updated under lock..
+        EXPECT_EQ(
+                (numNodes - numExpelled) * Checkpoint::per_item_queue_overhead,
+                checkpoint.getMemOverheadQueue());
+        // .. but nothing has been deallocated yet. This fails if the expelled
+        // items were moved into newly allocated nodes while holding the lock,
+        // as the original nodes would have been already released at this
+        // point.
+        EXPECT_EQ(initialAllocatorBytes,
+                  checkpoint.getWriteQueueAllocatorBytes());
+    };
+
+    const auto res = manager->expelUnreferencedCheckpointItems();
+    EXPECT_TRUE(hookExecuted);
+    EXPECT_EQ(numExpelled, res.count);
+
+    // Expel completed, memory released and stats updated
+    EXPECT_EQ(initialAllocatorBytes - numExpelled * nodeSize,
+              checkpoint.getWriteQueueAllocatorBytes());
+    EXPECT_EQ((numNodes - numExpelled) * Checkpoint::per_item_queue_overhead,
+              checkpoint.getMemOverheadQueue());
+    EXPECT_EQ(1, manager->getNumCursors());
+}
+
+void CheckpointTest::testExtractItemsResultMoveKeepsQueueNodes() {
+    using ExtractItemsResult = CheckpointManager::ExtractItemsResult;
+    static_assert(std::is_nothrow_move_constructible_v<ExtractItemsResult>);
+    // Move-assignment would be O(N) in the number of expelled items, see
+    // class definition for details.
+    static_assert(!std::is_move_assignable_v<ExtractItemsResult>);
+
+    expelCursorSetup();
+    // [e:1001 cs:1001 m:1001 m:1002)
+    //                        ^
+    const auto& checkpoint =
+            CheckpointManagerTestIntrospector::public_getOpenCheckpoint(
+                    *manager);
+    const size_t numNodes = 4;
+    const size_t numExpelled = 2;
+    const auto initialAllocatorBytes = checkpoint.getWriteQueueAllocatorBytes();
+    ASSERT_GT(initialAllocatorBytes, 0);
+    ASSERT_EQ(0, initialAllocatorBytes % numNodes);
+    const auto nodeSize = initialAllocatorBytes / numNodes;
+    ASSERT_EQ(1, manager->getNumCursors());
+
+    // Move-construct (1)
+    auto src = std::make_unique<ExtractItemsResult>(extractItemsToExpel());
+    ASSERT_EQ(numExpelled, src->getNumItems());
+    EXPECT_EQ(initialAllocatorBytes, checkpoint.getWriteQueueAllocatorBytes());
+    // cursor + expel-cursor
+    EXPECT_EQ(2, manager->getNumCursors());
+
+    // Move-construct (2)
+    ExtractItemsResult dst(std::move(*src));
+    EXPECT_EQ(numExpelled, dst.getNumItems());
+    EXPECT_EQ(0, src->getNumItems());
+    EXPECT_EQ(initialAllocatorBytes, checkpoint.getWriteQueueAllocatorBytes());
+
+    // Destroying the moved-from instance releases nothing; neither queue nodes
+    // nor the expel-cursor.
+    src.reset();
+    EXPECT_EQ(initialAllocatorBytes, checkpoint.getWriteQueueAllocatorBytes());
+    EXPECT_EQ(2, manager->getNumCursors());
+
+    // The nodes are released (and accounted in the checkpoint's allocator)
+    // only when the items are deleted.
+    EXPECT_GT(dst.deleteItems(), 0);
+    EXPECT_EQ(0, dst.getNumItems());
+    EXPECT_EQ(initialAllocatorBytes - numExpelled * nodeSize,
+              checkpoint.getWriteQueueAllocatorBytes());
+}
+
+TEST_P(CheckpointTest, ExtractItemsResult_MoveKeepsQueueNodes) {
+    testExtractItemsResultMoveKeepsQueueNodes();
+}
+
 TEST_P(CheckpointTest, ExpelCursor_NeverDrop) {
     const auto res = testExpelCursorRegistered();
     // [e:1001 cs:1001 x x)

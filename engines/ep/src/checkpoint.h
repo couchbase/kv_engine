@@ -706,7 +706,7 @@ private:
     cb::AtomicNonNegativeCounter<size_t> numOfCursorsInCheckpoint = 0;
 
     // Allocator used for tracking memory used by toWrite
-    MemoryTrackingAllocator<queued_item> queueAllocator;
+    CheckpointQueueAllocator queueAllocator;
 
     // Allocator used for tracking memory used by keyIndex.
     checkpoint_index::allocator_type keyIndexAllocator;

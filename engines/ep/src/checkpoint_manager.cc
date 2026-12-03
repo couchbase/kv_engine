@@ -777,15 +777,26 @@ void CheckpointManager::scheduleDestruction(CheckpointList&& toRemove) {
 
 CheckpointManager::ReleaseResult
 CheckpointManager::expelUnreferencedCheckpointItems() {
-    ExtractItemsResult extractRes;
-    {
+    // The expelled items are returned in extractRes, thereby ensuring they
+    // still have a reference whilst the queueLock is being held.
+    //
+    // Note: extractRes is initialized directly from the value returned by the
+    // locked call (guaranteed copy elision), so the expelled items leave the
+    // locked scope in O(1). Do not turn this into a default-construction
+    // followed by an assignment under lock: CheckpointQueue's allocator
+    // doesn't propagate on move-assignment and the source/destination
+    // allocators compare unequal, so the container move-assignment degrades to
+    // a O(N) per-element node allocation/deallocation that would execute
+    // under queueLock (ExtractItemsResult isn't move-assignable for that
+    // reason).
+    auto extractRes = [this]() {
         std::lock_guard<std::mutex> lh(queueLock);
+        return extractItemsToExpel(lh);
+    }();
 
-        // The method returns the expelled items in the expelledItems queue
-        // thereby ensuring they still have a reference whilst the queuelock is
-        // being held.
-        extractRes = extractItemsToExpel(lh);
-    }
+    // Test hook that executes once the queueLock is released and before the
+    // expelled items are deallocated
+    expelExtractedHook();
 
     const auto numItemsExpelled = extractRes.getNumItems();
     if (numItemsExpelled == 0) {
@@ -2055,19 +2066,14 @@ CheckpointManager::ExtractItemsResult::~ExtractItemsResult() {
 }
 
 CheckpointManager::ExtractItemsResult::ExtractItemsResult(
-        CheckpointManager::ExtractItemsResult&& other) {
-    *this = std::move(other);
-}
-
-CheckpointManager::ExtractItemsResult&
-CheckpointManager::ExtractItemsResult::operator=(ExtractItemsResult&& other) {
-    items = std::move(other.items);
-    manager = other.manager;
-    other.manager = nullptr;
-    expelCursor = std::move(other.expelCursor);
-    checkpoint = other.checkpoint;
-    other.checkpoint = nullptr;
-    return *this;
+        CheckpointManager::ExtractItemsResult&& other) noexcept
+    // Note: Move-construction of the container is O(1), it takes ownership of
+    // the other's nodes and gets a copy of the other's allocator (so the nodes
+    // stay accounted in the same MemoryTrackingAllocator counter).
+    : items(std::move(other.items)),
+      manager(std::exchange(other.manager, nullptr)),
+      expelCursor(std::move(other.expelCursor)),
+      checkpoint(std::exchange(other.checkpoint, nullptr)) {
 }
 
 size_t CheckpointManager::ExtractItemsResult::getNumItems() const {
