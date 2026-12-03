@@ -632,7 +632,8 @@ TEST_P(EPBucketFullEvictionTest, xattrExpiryOnFullyEvictedItem) {
               << "Unexpected Datatype";
 
     cb::char_buffer value_buf{get_data, get_itm->getNBytes()};
-    cb::xattr::Blob new_blob(value_buf, /*compressed?*/ false);
+    cb::xattr::Blob new_blob({value_buf.data(), value_buf.size()},
+                             /*compressed?*/ false);
 
     const std::string& rev_str{"{\"rev\":10}"};
     const auto meta_str = new_blob.get("_meta");

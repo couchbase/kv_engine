@@ -20,22 +20,68 @@
 #include <arpa/inet.h>
 #endif
 #include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 
 namespace cb::xattr {
 
-Blob::Blob(const Blob& other) {
-    allocator = std::string{other.blob.data(), other.blob.size()};
-    blob = {allocator.data(), allocator.size()};
+Blob::Blob(const Blob& other) : allocator(other.blob) {
+    use_allocator();
 }
 
-Blob::Blob(cb::char_buffer buffer, bool compressed) {
-    assign({buffer.data(), buffer.size()}, compressed);
+Blob::Blob(Blob&& other) noexcept {
+    *this = std::move(other);
+}
+
+Blob& Blob::operator=(const Blob& other) {
+    if (this != &other) {
+        allocator = std::string{other.blob};
+        use_allocator();
+    }
+    return *this;
+}
+
+Blob& Blob::operator=(Blob&& other) noexcept {
+    if (this != &other) {
+        if (other.owned) {
+            // The string's data may move (small string optimization), so
+            // refer to our own allocator after the move
+            allocator = std::move(other.allocator);
+            use_allocator();
+        } else if (refers_to_own_storage(other.blob)) {
+            // other refers to our storage; copy it before replacing it
+            allocator = std::string{other.blob};
+            use_allocator();
+        } else {
+            // other refers to the callers buffer; just refer to the same one
+            allocator.clear();
+            blob = other.blob;
+            owned = false;
+        }
+        other.allocator.clear();
+        other.blob = {};
+        other.owned = false;
+    }
+    return *this;
+}
+
+Blob::Blob(std::string_view buffer, bool compressed) {
+    assign(buffer, compressed);
 }
 
 Blob& Blob::assign(std::string_view buffer, bool compressed) {
+    if (refers_to_own_storage(buffer)) {
+        // The buffer refers to our own storage (e.g. a.assign(a.finalize()))
+        // which is released below; operate on a copy and keep it.
+        const std::string copy{buffer};
+        assign(copy, compressed);
+        make_writable();
+        return *this;
+    }
+
     blob = {};
     allocator = {};
+    owned = false;
 
     if (buffer.empty()) {
         return *this;
@@ -54,16 +100,23 @@ Blob& Blob::assign(std::string_view buffer, bool compressed) {
         auto size = cb::xattr::get_body_offset(range);
         Expects(size);
 
-        allocator.resize(size);
-        std::copy_n(range.begin(), size, allocator.data());
-        blob = {allocator.data(), size};
+        allocator.assign(range.begin(), size);
+        use_allocator();
         return *this;
     }
 
-    // incoming data is not compressed, just get the size and attach
-    blob = {const_cast<char*>(buffer.data()),
-            cb::xattr::get_body_offset(buffer)};
+    // incoming data is not compressed, just get the size and refer to the
+    // callers buffer (read-only). make_writable() creates a copy before
+    // the first modification.
+    blob = {buffer.data(), cb::xattr::get_body_offset(buffer)};
     return *this;
+}
+
+void Blob::make_writable() {
+    if (!owned) {
+        allocator = std::string{blob};
+        use_allocator();
+    }
 }
 
 std::string_view Blob::get(std::string_view key) const {
@@ -80,7 +133,7 @@ std::string_view Blob::get(std::string_view key) const {
                                 key.data(),
                                 key.size()) == 0) {
                     // Yay this is the key!!!
-                    auto* value = blob.data() + current + key.size() + 1;
+                    const auto* value = blob.data() + current + key.size() + 1;
                     return {value, strlen(value)};
                 }
                 // jump to the next key!!
@@ -129,7 +182,30 @@ void Blob::remove(std::string_view key) {
     remove_segment(offset, size);
 }
 
+bool Blob::refers_to_own_storage(std::string_view view) const {
+    if (!owned || view.empty() || allocator.empty()) {
+        return false;
+    }
+    // Compare as integers; relational compare of pointers into different
+    // objects is unspecified
+    const auto begin = reinterpret_cast<uintptr_t>(allocator.data());
+    const auto end = begin + allocator.size();
+    const auto vbegin = reinterpret_cast<uintptr_t>(view.data());
+    const auto vend = vbegin + view.size();
+    return vbegin < end && begin < vend;
+}
+
 void Blob::set(std::string_view key, std::string_view value) {
+    if (refers_to_own_storage(key) || refers_to_own_storage(value)) {
+        // remove() and append_kvpair() move (and may reallocate) our
+        // storage, which would invalidate the key and value. Operate on
+        // copies instead.
+        const std::string k{key};
+        const std::string v{value};
+        set(k, v);
+        return;
+    }
+
     remove(key);
     if (!value.empty()) {
         append_kvpair(key, value);
@@ -137,29 +213,27 @@ void Blob::set(std::string_view key, std::string_view value) {
 }
 
 void Blob::grow_buffer(uint32_t size) {
-    if (blob.size() < size) {
-        if (allocator.size() < size) {
-            allocator.resize(size);
-            blob = {allocator.data(), size};
-        } else {
-            blob = {allocator.data(), size};
-        }
+    make_writable();
+    if (allocator.size() < size) {
+        allocator.resize(size);
+        use_allocator();
     }
 }
 
 void Blob::write_kvpair(size_t offset,
                         std::string_view key,
                         std::string_view value) {
+    make_writable();
     // offset points to where we want to inject the value
     write_length(offset, uint32_t(key.size() + 1 + value.size() + 1));
     offset += 4;
-    std::ranges::copy(key, blob.data() + offset);
+    std::ranges::copy(key, allocator.data() + offset);
     offset += key.size();
-    blob[offset++] = '\0';
-    std::ranges::copy(value, blob.data() + offset);
+    allocator[offset++] = '\0';
+    std::ranges::copy(value, allocator.data() + offset);
     offset += value.size();
-    blob[offset++] = '\0';
-    write_length(0, uint32_t(blob.size() - 4));
+    allocator[offset++] = '\0';
+    write_length(0, uint32_t(allocator.size() - 4));
 }
 
 void Blob::append_kvpair(std::string_view key, std::string_view value) {
@@ -177,36 +251,29 @@ void Blob::append_kvpair(std::string_view key, std::string_view value) {
 }
 
 void Blob::remove_segment(const size_t offset, const size_t size) {
-    if (offset + size == blob.size()) {
-        // No need to do anyting as this was the last thing in our blob..
-        // just change the length
-        blob = {blob.data(), offset};
-
-        if (blob.size() == 4) {
-            // the last xattr removed... we could just nuke it..
-            blob = {};
-        }
-    } else {
-        std::memmove(blob.data() + offset,
-                     blob.data() + offset + size,
-                     blob.size() - offset - size);
-        blob = {blob.data(), blob.size() - size};
+    make_writable();
+    allocator.erase(offset, size);
+    if (allocator.size() == 4) {
+        // the last xattr removed... we could just nuke it..
+        allocator.clear();
     }
+    use_allocator();
 
-    if (!blob.empty()) {
-        write_length(0, gsl::narrow<uint32_t>(blob.size()) - 4);
+    if (!allocator.empty()) {
+        write_length(0, gsl::narrow<uint32_t>(allocator.size()) - 4);
     }
 }
 
 void Blob::write_length(size_t offset, uint32_t value) {
-    if (offset + 4 > blob.size()) {
+    make_writable();
+    if (offset + 4 > allocator.size()) {
         throw std::out_of_range("Blob::write_length: Access to " +
                                 std::to_string(offset) +
                                 " is outside the legal range of [0, " +
-                                std::to_string(blob.size() - 1) + "]");
+                                std::to_string(allocator.size() - 1) + "]");
     }
 
-    auto* ptr = reinterpret_cast<uint32_t*>(blob.data() + offset);
+    auto* ptr = reinterpret_cast<uint32_t*>(allocator.data() + offset);
     *ptr = htonl(value);
 }
 
@@ -275,7 +342,7 @@ nlohmann::json Blob::to_json() const {
             const auto size = read_length(current);
             current += 4;
 
-            auto* ptr = blob.data() + current;
+            const auto* ptr = blob.data() + current;
             ret[ptr] = nlohmann::json::parse(ptr + strlen(ptr) + 1);
 
             current += size;
@@ -296,7 +363,7 @@ std::string Blob::to_string() const {
         const auto size = read_length(current);
         current += 4;
 
-        auto* ptr = blob.data() + current;
+        const auto* ptr = blob.data() + current;
         fmt::format_to(std::back_inserter(ret),
                        R"("{}":{},)",
                        ptr,

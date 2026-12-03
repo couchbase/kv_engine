@@ -3378,7 +3378,7 @@ TEST_P(XattrSystemUserTest, pre_expiry_xattrs) {
     auto get_data = const_cast<char*>(get_itm->getData());
 
     cb::char_buffer value_buf{get_data, get_itm->getNBytes()};
-    cb::xattr::Blob new_blob(value_buf, false);
+    cb::xattr::Blob new_blob({value_buf.data(), value_buf.size()}, false);
 
     // If testing with system xattrs
     if (GetParam()) {
@@ -3653,7 +3653,7 @@ TEST_P(XattrSystemUserTest, MB_29040) {
     auto get_data = const_cast<char*>(get_itm->getData());
 
     cb::char_buffer value_buf{get_data, get_itm->getNBytes()};
-    cb::xattr::Blob new_blob(value_buf, false);
+    cb::xattr::Blob new_blob({value_buf.data(), value_buf.size()}, false);
 
     // If testing with system xattrs
     if (GetParam()) {

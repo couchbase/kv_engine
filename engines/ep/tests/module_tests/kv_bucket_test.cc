@@ -2165,8 +2165,7 @@ TEST_P(KVBucketParamTest, MB_25948) {
     }
     ASSERT_EQ(cb::engine_errc::success, result.getStatus());
 
-    cb::xattr::Blob blob({const_cast<char*>(result.item->getData()),
-                          result.item->getNBytes()},
+    cb::xattr::Blob blob({result.item->getData(), result.item->getNBytes()},
                          false);
 
     // user and meta gone, _sync remains.

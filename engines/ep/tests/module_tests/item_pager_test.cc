@@ -3455,7 +3455,7 @@ TEST_P(MB_32669, expire_a_compressed_and_evicted_xattr_document) {
     auto get_data = const_cast<char*>(get_itm->getData());
 
     cb::char_buffer value_buf{get_data, get_itm->getNBytes()};
-    cb::xattr::Blob new_blob(value_buf, false);
+    cb::xattr::Blob new_blob({value_buf.data(), value_buf.size()}, false);
 
     // expect sys attributes to remain
     using namespace std::string_view_literals;

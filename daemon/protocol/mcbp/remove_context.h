@@ -142,5 +142,5 @@ private:
     std::string_view xattr;
 
     // Backing store for the modified xattrs
-    std::unique_ptr<char[]> xattr_buffer;
+    std::string xattr_buffer;
 };

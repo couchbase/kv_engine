@@ -4439,15 +4439,9 @@ std::map<CookieIface*, cb::engine_errc> VBucket::tmpFailAndGetAllHpNotifies(
 
 std::unique_ptr<Item> VBucket::pruneXattrDocument(
         StoredValue& v, const ItemMetaData& itemMeta) {
-    // Need to take a copy of the value, prune it, and add it back
-
-    // Create work-space document
-    std::vector<char> workspace(
-            v.getValue()->getData(),
-            v.getValue()->getData() + v.getValue()->valueSize());
-
-    // Now attach to the XATTRs in the document
-    cb::xattr::Blob xattr({workspace.data(), workspace.size()},
+    // Prune the XATTRs in the document (the Blob operates on a copy, so the
+    // stored value is not modified) and add it back
+    cb::xattr::Blob xattr({v.getValue()->getData(), v.getValue()->valueSize()},
                           cb::mcbp::datatype::is_snappy(v.getDatatype()));
     xattr.prune_user_keys();
 

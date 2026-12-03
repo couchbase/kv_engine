@@ -247,8 +247,7 @@ cb::engine_errc MutateWithMetaCommandContext::validateDeleteCommandRequirements(
                     "Delete with meta: Document cannot have a body");
             return cb::engine_errc::invalid_arguments;
         }
-        cb::char_buffer buffer{const_cast<char*>(value.data()), value.size()};
-        cb::xattr::Blob blob(buffer);
+        cb::xattr::Blob blob(value);
         if (blob.has_user_keys()) {
             cookie.setErrorContext(
                     "Delete with meta: user-xattrs is not allowed");
