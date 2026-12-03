@@ -454,7 +454,14 @@ void EPBucket::deinitialize() {
 bool EPBucket::canDeduplicate(Item* lastFlushed,
                               Item& candidate,
                               CheckpointHistorical historical) const {
-    if (isHistoryRetentionEnabled() && !candidate.canDeduplicate()) {
+    // Only retain duplicates if both the flush batch and the bucket are
+    // historical. The batch is written to the KVStore with the history mode
+    // of its checkpoint, which may predate history being enabled: duplicates
+    // in a non-historical batch are rejected by magma (MB-75822). A
+    // historical batch flushed after history was disabled is de-duplicated,
+    // as there is no history left to retain.
+    if (historical == CheckpointHistorical::Yes &&
+        isHistoryRetentionEnabled() && !candidate.canDeduplicate()) {
         return false;
     }
 

@@ -4186,6 +4186,103 @@ TEST_P(EPBucketCDCTest, CollectionHistorical_RetentionDisabled_FlusherDedup) {
     EXPECT_EQ(1, stats.totalDeduplicatedFlusher);
 }
 
+/**
+ * MB-75822: Create and drop of the same collection queued while history
+ * retention is disabled, then flushed after it is enabled. The batch is
+ * written with the history mode of its checkpoint (disabled), so the flusher
+ * must de-duplicate the create against the drop: magma rejects a batch with
+ * duplicate keys when history is disabled.
+ */
+TEST_P(EPBucketCDCTest, SystemEventsDedupedWhenHistoryEnabledBeforeFlush) {
+    auto& config = engine->getConfiguration();
+    config.setHistoryRetentionBytes(0);
+    flushVBucket(vbid);
+
+    auto vb = store->getVBucket(vbid);
+    auto& manager = *vb->checkpointManager;
+    ASSERT_EQ(CheckpointHistorical::No, manager.getOpenCheckpointHistorical());
+    const auto initialHighSeqno = vb->getHighSeqno();
+
+    // Create and drop a collection, both system events share one key
+    const auto collection = CollectionEntry::fruit;
+    manifest.add(collection, cb::NoExpiryLimit, {}, ScopeEntry::defaultS);
+    vb->updateFromManifest(
+            std::shared_lock<folly::SharedMutex>(vb->getStateLock()),
+            Collections::Manifest{std::string{manifest}});
+    manifest.remove(collection);
+    vb->updateFromManifest(
+            std::shared_lock<folly::SharedMutex>(vb->getStateLock()),
+            Collections::Manifest{std::string{manifest}});
+    ASSERT_EQ(initialHighSeqno + 2, vb->getHighSeqno());
+
+    // Enable history before the flusher runs
+    config.setHistoryRetentionBytes(10_MiB);
+    ASSERT_TRUE(store->isHistoryRetentionEnabled());
+    ASSERT_EQ(CheckpointHistorical::Yes, manager.getOpenCheckpointHistorical());
+
+    const auto& stats = engine->getEpStats();
+    const auto dedupedBefore = stats.totalDeduplicatedFlusher.load();
+    const auto commitFailedBefore = stats.commitFailed.load();
+
+    // Test: the historical=No batch persists only the drop. Before the fix
+    // both events were kept and magma failed the batch.
+    const auto res = dynamic_cast<EPBucket&>(*store).flushVBucket(vbid);
+    EXPECT_EQ(1, res.numFlushed);
+    EXPECT_EQ(dedupedBefore + 1, stats.totalDeduplicatedFlusher);
+    EXPECT_EQ(commitFailedBefore, stats.commitFailed);
+
+    // Nothing else to persist
+    flush_vbucket_to_disk(vbid, 0);
+    EXPECT_FALSE(vb->lockCollections().exists(collection));
+}
+
+/**
+ * MB-75822: The reverse of SystemEventsDedupedWhenHistoryEnabledBeforeFlush.
+ * Create and drop of the same collection queued while history retention is
+ * enabled, then flushed after it is disabled. The batch is historical, but
+ * with history disabled there is nothing to retain, so the flusher
+ * de-duplicates the create against the drop (as it did before MB-75822).
+ */
+TEST_P(EPBucketCDCTest, SystemEventsDedupedWhenHistoryDisabledBeforeFlush) {
+    auto vb = store->getVBucket(vbid);
+    auto& manager = *vb->checkpointManager;
+    ASSERT_TRUE(store->isHistoryRetentionEnabled());
+    ASSERT_EQ(CheckpointHistorical::Yes, manager.getOpenCheckpointHistorical());
+    const auto initialHighSeqno = vb->getHighSeqno();
+
+    // Create and drop a collection, both system events share one key
+    const auto collection = CollectionEntry::fruit;
+    manifest.add(collection, cb::NoExpiryLimit, {}, ScopeEntry::defaultS);
+    vb->updateFromManifest(
+            std::shared_lock<folly::SharedMutex>(vb->getStateLock()),
+            Collections::Manifest{std::string{manifest}});
+    manifest.remove(collection);
+    vb->updateFromManifest(
+            std::shared_lock<folly::SharedMutex>(vb->getStateLock()),
+            Collections::Manifest{std::string{manifest}});
+    ASSERT_EQ(initialHighSeqno + 2, vb->getHighSeqno());
+
+    // Disable history before the flusher runs
+    auto& config = engine->getConfiguration();
+    config.setHistoryRetentionBytes(0);
+    ASSERT_FALSE(store->isHistoryRetentionEnabled());
+    ASSERT_EQ(CheckpointHistorical::No, manager.getOpenCheckpointHistorical());
+
+    const auto& stats = engine->getEpStats();
+    const auto dedupedBefore = stats.totalDeduplicatedFlusher.load();
+    const auto commitFailedBefore = stats.commitFailed.load();
+
+    // Test: the historical=Yes batch persists only the drop
+    const auto res = dynamic_cast<EPBucket&>(*store).flushVBucket(vbid);
+    EXPECT_EQ(1, res.numFlushed);
+    EXPECT_EQ(dedupedBefore + 1, stats.totalDeduplicatedFlusher);
+    EXPECT_EQ(commitFailedBefore, stats.commitFailed);
+
+    // Nothing else to persist
+    flush_vbucket_to_disk(vbid, 0);
+    EXPECT_FALSE(vb->lockCollections().exists(collection));
+}
+
 // Create and drop of the same collection (same key) received by a replica in
 // two snapshots and flushed in one batch must both be persisted.
 TEST_P(EPBucketCDCTest, ReplicaSystemEventsNotFlusherDeduped) {
