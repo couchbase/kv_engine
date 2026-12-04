@@ -674,7 +674,7 @@ TEST_F(StatTest, DbFormatVersion) {
     // Confirm the storage engine's max supported disk format version is
     // exposed. The default test bucket is couchstore, whose max supported
     // version is the newest value in the public Header::Version enum.
-    const uint32_t expected = 14;
+    const uint32_t expected = 15;
 
     auto vals = get_stat();
     ASSERT_NE(vals.end(), vals.find("ep_db_max_format_version"));

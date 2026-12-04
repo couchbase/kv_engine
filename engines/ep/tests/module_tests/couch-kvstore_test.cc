@@ -33,6 +33,7 @@
 #include "vbucket_bgfetch_item.h"
 #include "vbucket_test.h"
 
+#include <cbcrypto/symmetric.h>
 #include <folly/portability/GMock.h>
 #include <platform/dirutils.h>
 
@@ -361,6 +362,21 @@ protected:
      */
     static size_t dataChunkHeaderSize() {
         return isEncrypted() ? 4 : 8;
+    }
+
+    /**
+     * Bytes an encrypted data chunk adds to its payload: the nonce and MAC
+     * tag of the cipher used by the keys in the key store (AES-256-GCM)
+     */
+    static uint32_t encryptionOverhead() {
+        using cb::crypto::Cipher;
+        using cb::crypto::SymmetricCipher;
+        if (!isEncrypted()) {
+            return 0;
+        }
+        return static_cast<uint32_t>(
+                SymmetricCipher::getNonceSize(Cipher::AES_256_GCM) +
+                SymmetricCipher::getMacSize(Cipher::AES_256_GCM));
     }
 
     /**
@@ -1236,25 +1252,22 @@ TEST_P(CouchKVStoreErrorInjectionTest, corruption_get_open_doc_with_docinfo) {
                                 errinfo, handle, buf, nbytes, offset);
                         // Now check and modify the return value.
                         auto* length_ptr = reinterpret_cast<uint32_t*>(buf);
-                        uint32_t expectedLength = 7;
-                        if (isEncrypted()) {
-                            // Encrypted chunks have a 16 byte MAC tag.
-                            expectedLength += 16;
-                        } else {
-                            // Unencrypted chunks have the top bit set.
-                            expectedLength |= 0x80000000;
-                        }
+                        uint32_t expectedLength = 7 + encryptionOverhead();
+                        // Unencrypted and V15 encrypted chunks have the top
+                        // bit set.
+                        expectedLength |= 0x80000000;
                         EXPECT_EQ(expectedLength, ntohl(*length_ptr))
                                 << "Unexpected chunk.length for value chunk";
 
-                        // assumptions pass; now make length too small so CRC32
-                        // should mismatch.
+                        // assumptions pass; now make length too small so the
+                        // CRC32 (unencrypted) or MAC (encrypted) check fails.
                         *length_ptr = htonl(expectedLength - 1);
                         return res;
                     }));
-            // Final read of the value's data (should be size 6 given we
-            // changed the chunk.length above).
-            EXPECT_CALL(ops, pread(_, _, _, (isEncrypted() ? 6 + 16 : 6), _));
+            // Final read of the value's data: 6 bytes plus
+            // encryptionOverhead(), given we reduced the chunk.length by one
+            // above.
+            EXPECT_CALL(ops, pread(_, _, _, 6 + encryptionOverhead(), _));
         }
 
         // As a result, expect to see a CHECKSUM_FAIL log message

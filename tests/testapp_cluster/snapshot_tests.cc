@@ -72,6 +72,14 @@ protected:
                        : "couchstore";
     }
 
+    /**
+     * The maximum disk format version supported by the requesting node, as
+     * sent in the PrepareSnapshot disk format constraint. This is the current
+     * couchstore file format version, which also permits magma's (lower)
+     * current version.
+     */
+    static constexpr uint32_t requesterMaxDiskFormatVersion = 15;
+
     void populate_docs_on_source() {
         // Create some documents so that we know we can verify something once
         // we're done
@@ -464,8 +472,8 @@ TEST_P(SnapshotClusterTest, PrepareSnapshot) {
     populate_docs_on_source();
     BinprotPrepareSnapshotCommand prepare(
             Vbid{0},
-            nlohmann::json(
-                    cb::snapshot::DiskFormatConstraint{ownBackendName(), 14}));
+            nlohmann::json(cb::snapshot::DiskFormatConstraint{
+                    ownBackendName(), requesterMaxDiskFormatVersion}));
     auto rsp = source_node->execute(prepare);
     ASSERT_TRUE(rsp.isSuccess()) << rsp.getStatus();
     // Must be able to construct a Manifest from the response
@@ -492,7 +500,8 @@ TEST_P(SnapshotClusterTest, PrepareSnapshotMissingStorage) {
     BinprotGenericCommand prepare(ClientOpcode::PrepareSnapshot);
     prepare.setVBucket(Vbid{0});
     prepare.setValue(
-            nlohmann::json{{"backend", ownBackendName()}, {"max_version", 14}}
+            nlohmann::json{{"backend", ownBackendName()},
+                           {"max_version", requesterMaxDiskFormatVersion}}
                     .dump());
     prepare.setDatatype(cb::mcbp::Datatype::JSON);
     auto rsp = source_node->execute(prepare);
@@ -511,13 +520,15 @@ TEST_P(SnapshotClusterTest, PrepareSnapshotUnsupportedDiskFormat) {
     // Create (and cache) a snapshot with a permissive constraint
     BinprotPrepareSnapshotCommand prepare(
             Vbid{0},
-            nlohmann::json(cb::snapshot::DiskFormatConstraint{ownBackend, 14}));
+            nlohmann::json(cb::snapshot::DiskFormatConstraint{
+                    ownBackend, requesterMaxDiskFormatVersion}));
     auto rsp = source_node->execute(prepare);
     ASSERT_TRUE(rsp.isSuccess()) << rsp.getStatus();
     cb::snapshot::Manifest manifest{nlohmann::json::parse(rsp.getDataView())};
     EXPECT_EQ(ownBackend, manifest.backend);
     EXPECT_NE(0, manifest.diskFormatVersion);
-    EXPECT_LE(manifest.diskFormatVersion, (isMagma ? 1 : 14));
+    EXPECT_LE(manifest.diskFormatVersion,
+              (isMagma ? 1 : requesterMaxDiskFormatVersion));
     if (!isMagma) {
         // The cached snapshot may not be returned to a requester which does
         // not support its disk format version. V1 predates the couchstore
@@ -587,8 +598,8 @@ TEST_P(SnapshotClusterTest, GetFileFragment) {
     populate_docs_on_source();
     BinprotPrepareSnapshotCommand prepare(
             Vbid{0},
-            nlohmann::json(
-                    cb::snapshot::DiskFormatConstraint{ownBackendName(), 14}));
+            nlohmann::json(cb::snapshot::DiskFormatConstraint{
+                    ownBackendName(), requesterMaxDiskFormatVersion}));
     auto rsp = source_node->execute(prepare);
     ASSERT_TRUE(rsp.isSuccess()) << rsp.getStatus();
     cb::snapshot::Manifest manifest{nlohmann::json::parse(rsp.getDataView())};
@@ -630,8 +641,8 @@ TEST_P(SnapshotClusterTest, GetFileFragmentWithChecksum) {
     populate_docs_on_source();
     BinprotPrepareSnapshotCommand prepare(
             Vbid{0},
-            nlohmann::json(
-                    cb::snapshot::DiskFormatConstraint{ownBackendName(), 14}));
+            nlohmann::json(cb::snapshot::DiskFormatConstraint{
+                    ownBackendName(), requesterMaxDiskFormatVersion}));
     auto rsp = source_node->execute(prepare);
     ASSERT_TRUE(rsp.isSuccess()) << rsp.getStatus();
     cb::snapshot::Manifest manifest{nlohmann::json::parse(rsp.getDataView())};
