@@ -541,23 +541,23 @@ Item::WasValueInflated Item::removeSystemXattrs() {
     std::string_view bodyBuffer{value->getData(), value->valueSize()};
     const auto bodyOffset = cb::xattr::get_body_offset(bodyBuffer);
 
-    // Create xattrs blob and remove the system xattrs
-    cb::char_buffer valBuf{const_cast<char*>(value->getData()),
-                           value->valueSize()};
-    // Operate on a copy!
-    const cb::xattr::Blob originalBlob(valBuf, false /*compressed*/);
-    cb::xattr::Blob valXattrBlob(originalBlob);
-
+    // Create xattrs blob and remove the system xattrs (the Blob operates
+    // on a copy; the value is not modified)
+    cb::xattr::Blob valXattrBlob({value->getData(), value->valueSize()},
+                                 false /*compressed*/);
     valXattrBlob.prune_system_keys();
     bodyBuffer.remove_prefix(bodyOffset);
 
     // Join the user xattrs(if any) and body
     auto newValue =
             std::string(valXattrBlob.finalize()) + std::string(bodyBuffer);
+    // valXattrBlob may refer to the current value (if there were no
+    // system xattrs to remove), so it can't be used after setData()
+    const auto userXattrSize = valXattrBlob.get_user_size();
     setData(newValue.data(), newValue.size());
 
     // We have removed all sys-xattrs, clear the xattr dt if no xattrs left
-    if (valXattrBlob.get_user_size() == 0) {
+    if (userXattrSize == 0) {
         setDataType(getDataType() & ~PROTOCOL_BINARY_DATATYPE_XATTR);
     }
 
@@ -590,7 +590,6 @@ Item::WasValueInflated Item::removeUserXattrs() {
     // to operate only against deleted items, which don't contain any body.
     Expects(isDeleted());
     const auto valNBytes = value->valueSize();
-    cb::char_buffer valBuf{const_cast<char*>(value->getData()), valNBytes};
     const auto bodySize = valNBytes - cb::xattr::get_body_offset(
                                               {value->getData(), valNBytes});
     if (bodySize > 0) {
@@ -602,15 +601,17 @@ Item::WasValueInflated Item::removeUserXattrs() {
                 cb::UserDataView(ss.str()).getSanitizedValue());
     }
 
-    // Operate on a copy
-    const cb::xattr::Blob originalBlob(valBuf, false /*compressed*/);
-    auto copy = cb::xattr::Blob(originalBlob);
-    copy.prune_user_keys();
-    const auto final = copy.finalize();
+    // The Blob operates on a copy; the value is not modified
+    cb::xattr::Blob blob({value->getData(), valNBytes}, false /*compressed*/);
+    blob.prune_user_keys();
+    // blob may refer to the current value (if there were no user xattrs
+    // to remove), so it can't be used after setData()
+    const auto systemXattrSize = blob.get_system_size();
+    const auto final = blob.finalize();
     setData(final.data(), final.size());
 
     // We have removed all user-xattrs, clear the xattr dt if no xattr left
-    if (copy.get_system_size() == 0) {
+    if (systemXattrSize == 0) {
         setDataType(getDataType() & ~PROTOCOL_BINARY_DATATYPE_XATTR);
     }
 

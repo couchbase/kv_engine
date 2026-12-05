@@ -850,6 +850,13 @@ public:
 
     virtual void setCompactionMaxConcurrency(float to) = 0;
 
+    /**
+     * Set an absolute limit on the number of concurrent compaction tasks.
+     *
+     * @param to The limit; zero means derive it from the ratio instead.
+     */
+    virtual void setCompactionMaxConcurrentTasks(size_t to) = 0;
+
     virtual bool isAccessScannerEnabled() = 0;
 
     virtual bool isExpPagerEnabled() = 0;

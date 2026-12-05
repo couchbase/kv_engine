@@ -222,7 +222,7 @@ void TestappClientTest::verifyNoAccessLogFiles(int num_shards) {
     }
 }
 
-void TestappXattrClientTest::setBodyAndXattr(
+MutationInfo TestappXattrClientTest::setBodyAndXattr(
         const std::string& startValue,
         std::initializer_list<std::pair<const std::string, std::string>>
                 xattrList,
@@ -247,12 +247,13 @@ void TestappXattrClientTest::setBodyAndXattr(
         document.info.datatype = cb::mcbp::Datatype(
                 int(document.info.datatype) | int(cb::mcbp::Datatype::JSON));
     }
-    userConnection->mutateWithMeta(document,
-                                   Vbid(0),
-                                   cb::mcbp::cas::Wildcard,
-                                   /*seqno*/ 1,
-                                   FORCE_WITH_META_OP | REGENERATE_CAS |
-                                           SKIP_CONFLICT_RESOLUTION_FLAG);
+    return userConnection->mutateWithMeta(
+            document,
+            Vbid(0),
+            cb::mcbp::cas::Wildcard,
+            /*seqno*/ 1,
+            FORCE_WITH_META_OP | REGENERATE_CAS |
+                    SKIP_CONFLICT_RESOLUTION_FLAG);
 }
 
 void TestappXattrClientTest::setBodyAndXattr(

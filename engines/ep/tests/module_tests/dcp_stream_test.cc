@@ -3186,7 +3186,8 @@ void SingleThreadedPassiveStreamTest::testConsumerSanitizesBodyInDeletion(
         const auto finalValueBuf =
                 cb::char_buffer(const_cast<char*>(sv->getValue()->getData()),
                                 sv->getValue()->valueSize());
-        cb::xattr::Blob blob(finalValueBuf, false /*compressed*/);
+        cb::xattr::Blob blob({finalValueBuf.data(), finalValueBuf.size()},
+                             false /*compressed*/);
         for (uint8_t i = 1; i <= 6; ++i) {
             EXPECT_FALSE(blob.get("ABCuser" + std::to_string(i)).empty());
         }
@@ -3302,8 +3303,7 @@ void SingleThreadedPassiveStreamTest::testConsumerReceivesUserXattrsInDelete(
                       std::string_view(const_cast<char*>(data), nBytes)));
 
     // Must have user-xattrs
-    cb::xattr::Blob blob(cb::char_buffer(const_cast<char*>(data), nBytes),
-                         compressed);
+    cb::xattr::Blob blob(std::string_view(data, nBytes), compressed);
     for (uint8_t i = 1; i <= 6; ++i) {
         EXPECT_FALSE(blob.get("ABCuser" + std::to_string(i)).empty());
     }
@@ -4371,7 +4371,7 @@ void SingleThreadedActiveStreamTest::testProducerIncludesUserXattrsInDelete(
     ASSERT_EQ(0, body.size());
 
     // Check that we have all the expected xattrs
-    cb::xattr::Blob blob(valueBuf, false);
+    cb::xattr::Blob blob({valueBuf.data(), valueBuf.size()}, false);
     // Must have user-xattrs
     for (uint8_t i = 1; i <= 6; ++i) {
         EXPECT_FALSE(blob.get("ABCuser" + std::to_string(i)).empty());
@@ -4443,7 +4443,7 @@ void SingleThreadedActiveStreamTest::testProducerPrunesUserXattrsForDelete(
 
             cb::char_buffer valBuf{const_cast<char*>(item.getData()),
                                    item.getNBytes()};
-            cb::xattr::Blob xattrBlob(valBuf, false);
+            cb::xattr::Blob xattrBlob({valBuf.data(), valBuf.size()}, false);
             xattrs = xattrBlob.size();
             userXattrs = xattrBlob.get_user_size();
             sysXattrs = xattrBlob.get_system_size();
@@ -4614,7 +4614,7 @@ void SingleThreadedActiveStreamTest::testProducerPrunesUserXattrsForDelete(
         ASSERT_EQ(PROTOCOL_BINARY_DATATYPE_XATTR,
                   deletion.getItem()->getDataType());
 
-        cb::xattr::Blob blob(valueBuf, false);
+        cb::xattr::Blob blob({valueBuf.data(), valueBuf.size()}, false);
         // Must have NO user-xattrs
         for (uint8_t i = 1; i <= 6; ++i) {
             EXPECT_TRUE(blob.get("ABCuser" + std::to_string(i)).empty());
@@ -4798,7 +4798,7 @@ void SingleThreadedActiveStreamTest::testExpirationRemovesBody(
         ASSERT_EQ(PROTOCOL_BINARY_DATATYPE_XATTR, item.getDataType());
         // We must keep only SysXa
         const auto valueBuf = cb::char_buffer(const_cast<char*>(data), nBytes);
-        cb::xattr::Blob blob(valueBuf, false);
+        cb::xattr::Blob blob({valueBuf.data(), valueBuf.size()}, false);
         EXPECT_EQ(blob.size(), blob.get_system_size());
         // Note: "_sync" sys-xattr created by createXattrValue()
         EXPECT_FALSE(blob.get("_sync").empty());

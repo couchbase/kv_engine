@@ -76,6 +76,8 @@ static const std::unordered_set<std::string_view> flushParamSet{
         "item_compressor_interval",
         "item_compressor_chunk_duration",
         "compaction_max_concurrent_ratio",
+        "compaction_max_concurrent_tasks",
+        "magma_compaction_max_concurrent_ratio",
         "chk_expel_enabled",
         "dcp_min_compression_ratio",
         "dcp_noop_mandatory_for_v5_features",

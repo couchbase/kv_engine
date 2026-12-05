@@ -670,6 +670,11 @@ public:
     // (and not yet re-acquired) the CM::lock. Introduced in MB-56644.
     TestingHook<> expelHook;
 
+    // Test hook that executes in ItemExpel just after the items to expel have
+    // been extracted from the checkpoint and the CM::lock released, and before
+    // the expelled items are deallocated.
+    TestingHook<> expelExtractedHook;
+
     /// Testing hook called at the start of CM::takeAndResetCursors.
     /// Introduced in MB-59601.
     TestingHook<> takeAndResetCursorsHook;
@@ -939,8 +944,16 @@ protected:
         ExtractItemsResult(const ExtractItemsResult&) = delete;
         ExtractItemsResult& operator=(const ExtractItemsResult&) = delete;
 
-        ExtractItemsResult(ExtractItemsResult&& other);
-        ExtractItemsResult& operator=(ExtractItemsResult&& other);
+        ExtractItemsResult(ExtractItemsResult&& other) noexcept;
+
+        // Not move-assignable. Move-assigning a CheckpointQueue is O(N) when
+        // the two allocators compare unequal (MemoryTrackingAllocator doesn't
+        // propagate on container move-assignment), which is always the case
+        // when assigning items expelled from a checkpoint to a
+        // default-constructed instance. That is a per-element node
+        // allocation + deallocation that callers would execute under
+        // CM::queueLock. Move-construct instead, which is O(1).
+        ExtractItemsResult& operator=(ExtractItemsResult&& other) = delete;
 
         size_t getNumItems() const;
         const CheckpointCursor& getExpelCursor() const;

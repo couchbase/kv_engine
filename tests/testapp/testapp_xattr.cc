@@ -15,6 +15,7 @@
 #include <platform/dirutils.h>
 #include <platform/string_hex.h>
 #include <utilities/string_utilities.h>
+#include <xattr/blob.h>
 #include <xattr/utils.h>
 #include <array>
 
@@ -2344,6 +2345,145 @@ TEST_P(XattrTest, MB54776) {
         EXPECT_EQ("[]", results[0].value);
     }
     userConnection.reset();
+}
+
+/**
+ * MB-75616: GetEx without the SystemXattrRead privilege strips the system
+ * xattrs from the reply. It must not change the stored document, in memory
+ * or on disk.
+ *
+ * The bug needs an uncompressed value. Then the daemon strips the xattrs from
+ * a view of the value in the HashTable, not from its own inflated copy. The
+ * item in the Checkpoint uses the same value, so if the flusher has not
+ * written the item yet, it writes the broken value to disk.
+ *
+ * The original value, and the value on disk after a GetEx without the
+ * privilege ([n] = 4-byte length):
+ * Original:    [39][16]_sync\0{"eg":99}\0[15]user\0{"eg":99}\0{"Field":56}
+ * Before fix:  [19][15]user\0{"eg":99}\0\0[15]user\0{"eg":99}\0{"Field":56}
+ * After fix:   [39][16]_sync\0{"eg":99}\0[15]user\0{"eg":99}\0{"Field":56}
+ */
+TEST_P(XattrTest, GetExNoSysPrivilegeDoesNotChangeStoredDocument) {
+    auto setPersistence = [this](bool enabled) {
+        adminConnection->executeInBucket(bucketName, [enabled](auto& conn) {
+            if (enabled) {
+                conn.enablePersistence();
+            } else {
+                conn.disablePersistence();
+            }
+        });
+    };
+    // Pause the flusher before the store. The item then waits in the
+    // Checkpoint while GetEx runs, as when the flusher is behind.
+    setPersistence(false);
+    // Start the flusher again when the test ends early (failed ASSERT or
+    // exception), so the next tests persist as normal.
+    auto persistenceGuard =
+            folly::makeGuard([&setPersistence]() { setPersistence(true); });
+
+    // Also a user xattr: if the prune removes every xattr, it writes nothing
+    // into the stored value, and the bug does not show.
+    const std::string userXattr = "user";
+    // Not compressed: the bucket is in passive mode, so the value stays
+    // uncompressed in the HashTable.
+    const auto stored =
+            setBodyAndXattr(value,
+                            {{userXattr, xattrVal}, {sysXattr, xattrVal}},
+                            /*compressValue*/ false);
+
+    // A GetEx reply, split into the xattrs and the body
+    struct GetExReply {
+        bool compressed;
+        std::string xattrs;
+        std::string body;
+    };
+    auto getEx = [this](bool systemXattrRead) {
+        // A new connection for each GetEx, closed when the call returns. So
+        // the dropped privilege and the settings below reach no other test.
+        // GetEx fails with NotSupported unless JSON and SnappyEverywhere are
+        // on (getex_validator).
+        auto conn = adminConnection->clone(
+                /*connect*/ true,
+                {cb::mcbp::Feature::JSON, cb::mcbp::Feature::SnappyEverywhere});
+        conn->authenticate("@admin");
+        conn->selectBucket(bucketName);
+        // Without the fix the body is not JSON any more, and the client
+        // checks would throw. The test would then stop before it reads the
+        // document from disk.
+        conn->setValidateReceivedFrame(false);
+        if (!systemXattrRead) {
+            conn->dropPrivilege(cb::rbac::Privilege::SystemXattrRead);
+        }
+        const auto rsp =
+                conn->execute(BinprotGenericCommand{ClientOpcode::GetEx, name});
+        // Throw: on a failure the payload has no xattrs to split
+        if (!rsp.isSuccess()) {
+            throw ConnectionError("GetEx failed", rsp);
+        }
+        EXPECT_TRUE(cb::mcbp::datatype::is_xattr(rsp.getDatatype()));
+        const bool compressed =
+                cb::mcbp::datatype::is_snappy(rsp.getDatatype());
+        std::string payload{rsp.getDataView()};
+        if (compressed) {
+            // A value read back from disk may be compressed. No size limit:
+            // the test document is less than 100 bytes.
+            payload = cb::compression::inflateSnappy(
+                    payload, std::numeric_limits<size_t>::max());
+        }
+        const auto bodyOffset = cb::xattr::get_body_offset(payload);
+        return GetExReply{.compressed = compressed,
+                          .xattrs = payload.substr(0, bodyOffset),
+                          .body = payload.substr(bodyOffset)};
+    };
+
+    // With SystemXattrRead, GetEx returns the stored document as it is
+    auto expectStoredDocumentUnchanged = [&](std::string_view where) {
+        SCOPED_TRACE(where);
+        const auto reply = getEx(/*systemXattrRead*/ true);
+        cb::xattr::Blob blob;
+        blob.assign(reply.xattrs, false);
+        EXPECT_EQ(xattrVal, blob.get(userXattr));
+        // Without the fix: "", the system xattr is gone from the stored value
+        EXPECT_EQ(xattrVal, blob.get(sysXattr));
+        // Without the fix: the xattr length was rewritten, so the body starts
+        // 20 bytes too early, e.g. "\0\0\0\0\x0Fuser\0{"eg":99}\0{"Field":56}"
+        EXPECT_EQ(value, reply.body);
+    };
+
+    // The bug needs an uncompressed value in the HashTable
+    ASSERT_FALSE(getEx(/*systemXattrRead*/ true).compressed);
+    expectStoredDocumentUnchanged("in memory, before GetEx without privilege");
+
+    // Without SystemXattrRead, the reply has no system xattr
+    {
+        const auto reply = getEx(/*systemXattrRead*/ false);
+        cb::xattr::Blob blob;
+        blob.assign(reply.xattrs, false);
+        EXPECT_EQ(xattrVal, blob.get(userXattr));
+        EXPECT_TRUE(blob.get(sysXattr).empty());
+        EXPECT_EQ(value, reply.body);
+    }
+
+    expectStoredDocumentUnchanged("in memory, after GetEx without privilege");
+
+    // Start the flusher and wait until it has written the item to disk
+    persistenceGuard.dismiss();
+    setPersistence(true);
+    uint64_t bgFetchedBefore = 0;
+    adminConnection->executeInBucket(bucketName, [&](auto& conn) {
+        conn.waitForSeqnoToPersist(Vbid(0), stored.seqno);
+        // Remove the value from memory, so the next GetEx reads it from disk
+        conn.evict(name, Vbid(0));
+        bgFetchedBefore = getStat<uint64_t>(conn, "", "ep_bg_fetched");
+    });
+
+    expectStoredDocumentUnchanged("on disk");
+
+    // The GetEx above read the value from disk: one background fetch
+    adminConnection->executeInBucket(bucketName, [&](auto& conn) {
+        EXPECT_EQ(bgFetchedBefore + 1,
+                  getStat<uint64_t>(conn, "", "ep_bg_fetched"));
+    });
 }
 
 /// MB-57864 requested support to operate on multiple xattrs in a single

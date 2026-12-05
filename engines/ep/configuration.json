@@ -412,13 +412,26 @@
         "compaction_max_concurrent_ratio": {
             "added": "7.1.0",
             "default": "0.5",
-            "descr" : "Maximum number of CompactVBucketTask tasks which can run concurrently, as a fraction of the possible Writer task concurrency. Note that a minimum of 1, and a maximum of N-1 CompactVBucketTasks will be run (where N is the possible Writer task concurrency), to ensure both forward progress for Compaction and Flushing.",
+            "descr" : "Maximum number of CompactVBucketTask tasks which can run concurrently, as a fraction of the possible Writer task concurrency. Not used by Magma buckets, which use magma_compaction_max_concurrent_ratio instead. Note that a minimum of 1, and a maximum of N-1 CompactVBucketTasks will be run (where N is the number of AuxIO threads), to ensure both forward progress for Compaction and Flushing.",
             "dynamic": true,
             "type" : "float",
             "validator": {
                 "range": {
                     "min": 0.0,
                     "max": 1.0
+                }
+            }
+        },
+        "compaction_max_concurrent_tasks": {
+            "added": "8.0.5",
+            "default": "0",
+            "descr" : "Maximum number of CompactVBucketTask tasks which can run concurrently. If non-zero this overrides compaction_max_concurrent_ratio (magma_compaction_max_concurrent_ratio for Magma) and workload_pattern_default; if zero the limit is derived from the ratio. A minimum of 1, and a maximum of N-1 CompactVBucketTasks will be run (where N is the number of AuxIO threads).",
+            "dynamic": true,
+            "type" : "size_t",
+            "validator": {
+                "range": {
+                    "min": 0,
+                    "max": 128
                 }
             }
         },
@@ -1807,6 +1820,23 @@
             "dynamic": false,
             "descr": "Maximum # of checkpoints retained for rollback.",
             "type": "size_t"
+        },
+        "magma_compaction_max_concurrent_ratio": {
+            "added": "8.5.0",
+            "default": "0.06",
+            "descr": "Maximum number of CompactVBucketTask tasks which can run concurrently on a Magma bucket, as a fraction of the possible Writer task concurrency. Used in place of compaction_max_concurrent_ratio, and lower than it because on Magma these tasks are mostly collection-drop purges which each add compaction work to Magma's own compactor threads. Note that a minimum of 2 (if the number of AuxIO threads allows), and a maximum of N-1 CompactVBucketTasks will be run (where N is the number of AuxIO threads).",
+            "dynamic": true,
+            "type": "float",
+            "validator": {
+                "range": {
+                    "min": 0.0,
+                    "max": 1.0
+                }
+            },
+            "requires": {
+                "bucket_type": "persistent",
+                "backend": "magma"
+            }
         },
         "magma_max_base_level_size": {
             "added": "8.5.0",

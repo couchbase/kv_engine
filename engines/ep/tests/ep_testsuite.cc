@@ -782,7 +782,7 @@ static enum test_result test_expiry_with_xattr(EngineIface* h) {
     cb::char_buffer value_buf{static_cast<char*>(info.value[0].iov_base),
                               info.value[0].iov_len};
 
-    cb::xattr::Blob new_blob(value_buf, false);
+    cb::xattr::Blob new_blob({value_buf.data(), value_buf.size()}, false);
 
     /* Only system extended attributes need to be present at this point.
      * Thus, check the blob length with the system size.
@@ -6385,6 +6385,7 @@ static enum test_result test_mb19687_fixed(EngineIface* h) {
               "ep_collections_enabled",
               "ep_compaction_expiry_fetch_inline",
               "ep_compaction_max_concurrent_ratio",
+              "ep_compaction_max_concurrent_tasks",
               "ep_compression_mode",
               "ep_concurrent_pagers",
               "ep_expiry_pager_concurrency",
@@ -6673,6 +6674,7 @@ static enum test_result test_mb19687_fixed(EngineIface* h) {
               "ep_collections_enabled",
               "ep_compaction_expiry_fetch_inline",
               "ep_compaction_max_concurrent_ratio",
+              "ep_compaction_max_concurrent_tasks",
               "ep_compression_mode",
               "ep_concurrent_pagers",
               "ep_conflicts_resolved_del_accepted",
@@ -7300,6 +7302,7 @@ static enum test_result test_mb19687_fixed(EngineIface* h) {
             stats.insert(stats.end(),
                          {"ep_history_retention_seconds",
                           "ep_history_retention_bytes",
+                          "ep_magma_compaction_max_concurrent_ratio",
                           "ep_magma_fragmentation_percentage",
                           "ep_magma_max_base_level_size",
                           "ep_magma_max_num_level0_tables",

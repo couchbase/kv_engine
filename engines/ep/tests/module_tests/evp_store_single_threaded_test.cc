@@ -3376,7 +3376,7 @@ TEST_P(XattrSystemUserTest, pre_expiry_xattrs) {
     auto get_data = const_cast<char*>(get_itm->getData());
 
     cb::char_buffer value_buf{get_data, get_itm->getNBytes()};
-    cb::xattr::Blob new_blob(value_buf, false);
+    cb::xattr::Blob new_blob({value_buf.data(), value_buf.size()}, false);
 
     // If testing with system xattrs
     if (GetParam()) {
@@ -3688,7 +3688,7 @@ TEST_P(XattrSystemUserTest, MB_29040) {
     auto get_data = const_cast<char*>(get_itm->getData());
 
     cb::char_buffer value_buf{get_data, get_itm->getNBytes()};
-    cb::xattr::Blob new_blob(value_buf, false);
+    cb::xattr::Blob new_blob({value_buf.data(), value_buf.size()}, false);
 
     // If testing with system xattrs
     if (GetParam()) {
@@ -7678,6 +7678,137 @@ MutationStatus STParameterizedBucketTest::public_processSet(
                         ctx,
                         {/*no predicate*/})
             .first;
+}
+
+/**
+ * MB-75438: A non-zero compaction_max_concurrent_tasks sets the compaction
+ * concurrency directly, overriding the ratio and the read_heavy workload
+ * pattern. Zero falls back to the ratio.
+ */
+TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentTasksOverride) {
+    auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
+    auto& semaphore = mockEP.public_getCompactionSemaphore();
+    // WorkLoadPolicy starts as READ_HEAVY; move off it so the ratio applies.
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+    if (isMagma()) {
+        engine->getConfiguration().setMagmaCompactionMaxConcurrentRatio(1.0);
+    } else {
+        engine->getConfiguration().setCompactionMaxConcurrentRatio(1.0);
+    }
+
+    mockEP.public_updateCompactionConcurrency();
+    const auto ratioCapacity = semaphore.getCapacity();
+    ASSERT_GT(ratioCapacity, 1);
+
+    // Set through the flush_param path, as cbepctl does.
+    std::string msg;
+    ASSERT_EQ(
+            cb::engine_errc::success,
+            engine->setFlushParam("compaction_max_concurrent_tasks", "2", msg));
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(2, semaphore.getCapacity());
+
+    // Values above the validator's maximum are rejected and leave the
+    // current setting unchanged.
+    EXPECT_EQ(cb::engine_errc::invalid_arguments,
+              engine->setFlushParam(
+                      "compaction_max_concurrent_tasks", "129", msg));
+    EXPECT_EQ(2, engine->getConfiguration().getCompactionMaxConcurrentTasks());
+
+    // The override still leaves one AuxIO slot free for other tasks.
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(128);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(ExecutorPool::get()->getNumAuxIO() - 1, semaphore.getCapacity());
+
+    // The override takes precedence over read_heavy.
+    engine->getWorkLoadPolicy().setWorkLoadPattern(READ_HEAVY);
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(2);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(2, semaphore.getCapacity());
+
+    // Zero falls back to the workload pattern and ratio.
+    engine->getConfiguration().setCompactionMaxConcurrentTasks(0);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(1, semaphore.getCapacity());
+
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(ratioCapacity, semaphore.getCapacity());
+}
+
+/**
+ * MB-75438: Magma uses magma_compaction_max_concurrent_ratio (default 0.06) in
+ * place of compaction_max_concurrent_ratio (default 0.5). The ratio in use can
+ * be changed at runtime; Magma ignores compaction_max_concurrent_ratio.
+ */
+TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioDefault) {
+    auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
+    auto& semaphore = mockEP.public_getCompactionSemaphore();
+    auto& config = engine->getConfiguration();
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+
+    EXPECT_FLOAT_EQ(0.5f, config.getCompactionMaxConcurrentRatio());
+    if (isMagma()) {
+        EXPECT_FLOAT_EQ(0.06f, config.getMagmaCompactionMaxConcurrentRatio());
+    }
+
+    const auto* pool = ExecutorPool::get();
+    const size_t limit = std::min({pool->getNumWriters(),
+                                   store->getVBuckets().getNumShards(),
+                                   pool->getNumAuxIO()});
+    const size_t maxTasks = pool->getNumAuxIO() - 1;
+    const size_t floorTasks = isMagma() ? 2 : 1;
+    const size_t minTasks =
+            std::max(size_t(1), std::min(floorTasks, maxTasks));
+    const auto expectedCapacity = [&](float ratio) {
+        return std::clamp(
+                static_cast<size_t>(limit * ratio), minTasks, maxTasks);
+    };
+
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(expectedCapacity(isMagma() ? 0.06f : 0.5f),
+              semaphore.getCapacity());
+
+    // Set through the flush_param path, as cbepctl does.
+    const std::string ratioParam =
+            isMagma() ? "magma_compaction_max_concurrent_ratio"
+                      : "compaction_max_concurrent_ratio";
+    std::string msg;
+    ASSERT_EQ(cb::engine_errc::success,
+              engine->setFlushParam(ratioParam, "1.0", msg));
+    mockEP.public_updateCompactionConcurrency();
+    EXPECT_EQ(expectedCapacity(1.0f), semaphore.getCapacity());
+
+    if (isMagma()) {
+        ASSERT_EQ(cb::engine_errc::success,
+                  engine->setFlushParam(
+                          "compaction_max_concurrent_ratio", "0.0", msg));
+        mockEP.public_updateCompactionConcurrency();
+        EXPECT_EQ(expectedCapacity(1.0f), semaphore.getCapacity());
+    }
+}
+
+/**
+ * MB-75438: Magma's ratio-derived compaction concurrency has a floor of two
+ * tasks (when AuxIO allows), so a low ratio doesn't serialise compactions on
+ * small nodes. Other backends keep a floor of one.
+ */
+TEST_P(STParamPersistentBucketTest, CompactionMaxConcurrentRatioFloor) {
+    auto& mockEP = dynamic_cast<MockEPBucket&>(*store);
+    engine->getWorkLoadPolicy().setWorkLoadPattern(WRITE_HEAVY);
+    if (isMagma()) {
+        engine->getConfiguration().setMagmaCompactionMaxConcurrentRatio(
+                0.0001f);
+    } else {
+        engine->getConfiguration().setCompactionMaxConcurrentRatio(0.0001f);
+    }
+    mockEP.public_updateCompactionConcurrency();
+
+    const size_t maxTasks = ExecutorPool::get()->getNumAuxIO() - 1;
+    const size_t floorTasks = isMagma() ? 2 : 1;
+    const size_t expected =
+            std::max(size_t(1), std::min(floorTasks, maxTasks));
+    EXPECT_EQ(expected, mockEP.public_getCompactionSemaphore().getCapacity());
 }
 
 /**

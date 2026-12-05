@@ -174,8 +174,7 @@ size_t get_system_xattr_size(uint8_t datatype, std::string_view doc) {
         return 0;
     }
 
-    Blob blob({const_cast<char*>(doc.data()), doc.size()},
-              cb::mcbp::datatype::is_snappy(datatype));
+    const Blob blob(doc, cb::mcbp::datatype::is_snappy(datatype));
     return blob.get_system_size();
 }
 

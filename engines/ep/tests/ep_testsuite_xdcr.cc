@@ -1563,7 +1563,8 @@ static enum test_result test_delete_with_meta_xattr(EngineIface* h) {
     std::vector<char> data = createXattrValue(body);
     cb::xattr::Blob xattr({data.data(), data.size()}, false);
     xattr.prune_user_keys();
-    data.resize(xattr.finalize().size());
+    const auto pruned = xattr.finalize();
+    data.assign(pruned.begin(), pruned.end());
 
     checkeq(cb::engine_errc::success,
             store(h, nullptr, StoreSemantics::Set, key1, body),

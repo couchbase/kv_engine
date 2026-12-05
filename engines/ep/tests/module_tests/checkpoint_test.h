@@ -91,6 +91,10 @@ protected:
     // Tests that the extract-items step at ItemExpel registers the expel-cursor
     CheckpointManager::ExtractItemsResult testExpelCursorRegistered();
 
+    // Tests that moving an ExtractItemsResult transfers the ownership of the
+    // expelled items' queue nodes rather than re-allocating them
+    void testExtractItemsResultMoveKeepsQueueNodes();
+
     // Calls getItemsForCursor() to advance the cursor to the end of the
     // checkpoints
     void advanceCursorToEndOfCheckpoints();

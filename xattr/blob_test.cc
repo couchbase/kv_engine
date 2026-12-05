@@ -14,6 +14,8 @@
 #include <platform/compress.h>
 #include <xattr/blob.h>
 #include <xattr/utils.h>
+#include <functional>
+#include <type_traits>
 
 using namespace std::string_view_literals;
 
@@ -281,4 +283,185 @@ TEST(XattrBlob, Compressed) {
     // get all keys
     cb::xattr::Blob blob2({compressed.data(), compressed.size()}, true);
     validate(blob2);
+}
+
+namespace {
+/// Build an encoded xattr blob followed by a body
+std::string makeDocument() {
+    cb::xattr::Blob blob;
+    blob.set("_sync", R"({"cas":"0xdeadbeefcafefeed"})");
+    blob.set("user", R"({"author":"bubba"})");
+    blob.set("_rbac", R"({"foo":"bar"})");
+    blob.set("meta", R"({"content-type":"text"})");
+    std::string doc{blob.finalize()};
+    doc.append(R"({"body":true})");
+    return doc;
+}
+} // namespace
+
+/// The Blob must never modify the buffer it was created from (MB-75616)
+TEST(XattrBlob, ModificationsDoNotChangeSourceBuffer) {
+    const auto original = makeDocument();
+    std::vector<std::function<void(cb::xattr::Blob&)>> modifiers = {
+            [](auto& b) { b.prune_system_keys(); },
+            [](auto& b) { b.prune_user_keys(); },
+            [](auto& b) { b.remove("_sync"); },
+            [](auto& b) { b.remove("meta"); },
+            [](auto& b) { b.set("_sync", R"({"cas":"0x0"})"); },
+            [](auto& b) { b.set("new", R"({"new":true})"); },
+            [](auto& b) { b.set("user", {}); },
+    };
+
+    for (const auto& modify : modifiers) {
+        auto doc = original;
+        cb::xattr::Blob blob(doc);
+        modify(blob);
+        EXPECT_EQ(original, doc);
+        EXPECT_TRUE(cb::xattr::validate(blob.finalize()));
+        EXPECT_NE(doc.data(), blob.data());
+
+        // Same thing via assign()
+        cb::xattr::Blob assigned;
+        assigned.assign(doc, false);
+        modify(assigned);
+        EXPECT_EQ(original, doc);
+    }
+}
+
+/// A read-only Blob refers to the provided buffer (no copy)
+TEST(XattrBlob, ReadOnlyDoesNotCopy) {
+    const auto doc = makeDocument();
+    const cb::xattr::Blob blob(doc);
+    EXPECT_EQ(doc.data(), blob.data());
+    EXPECT_EQ(cb::xattr::get_body_offset(doc), blob.size());
+    EXPECT_EQ(R"({"foo":"bar"})"sv, blob.get("_rbac"));
+
+    // Nothing to remove: no copy needed
+    cb::xattr::Blob noop(doc);
+    noop.remove("nonexistent");
+    EXPECT_EQ(doc.data(), noop.data());
+}
+
+/// Adding a key to a Blob referring to a buffer must keep the existing keys
+TEST(XattrBlob, SetOnBorrowedBufferKeepsExistingKeys) {
+    const auto doc = makeDocument();
+    cb::xattr::Blob blob(doc);
+    blob.set("added", R"({"added":true})");
+    EXPECT_TRUE(cb::xattr::validate(blob.finalize()));
+    EXPECT_EQ(R"({"cas":"0xdeadbeefcafefeed"})"sv, blob.get("_sync"));
+    EXPECT_EQ(R"({"author":"bubba"})"sv, blob.get("user"));
+    EXPECT_EQ(R"({"foo":"bar"})"sv, blob.get("_rbac"));
+    EXPECT_EQ(R"({"content-type":"text"})"sv, blob.get("meta"));
+    EXPECT_EQ(R"({"added":true})"sv, blob.get("added"));
+}
+
+TEST(XattrBlob, CopyAndMove) {
+    const auto doc = makeDocument();
+    const auto xattrs = doc.substr(0, cb::xattr::get_body_offset(doc));
+
+    // Copying always creates an independent copy
+    cb::xattr::Blob borrowed(doc);
+    cb::xattr::Blob copy(borrowed);
+    EXPECT_NE(doc.data(), copy.data());
+    EXPECT_EQ(xattrs, copy.finalize());
+
+    cb::xattr::Blob assigned;
+    assigned = copy;
+    copy.prune_user_keys();
+    EXPECT_EQ(xattrs, assigned.finalize());
+    EXPECT_NE(assigned.finalize(), copy.finalize());
+
+    // Moving a borrowed blob keeps referring to the buffer
+    cb::xattr::Blob moved(std::move(borrowed));
+    EXPECT_EQ(doc.data(), moved.data());
+    moved.prune_system_keys();
+    EXPECT_EQ(makeDocument(), doc);
+
+    // Moving an owned (small) blob must refer to its own storage
+    cb::xattr::Blob small;
+    small.set("a", "1");
+    const std::string expected{small.finalize()};
+    cb::xattr::Blob smallMoved(std::move(small));
+    EXPECT_EQ(expected, smallMoved.finalize());
+    smallMoved.set("b", "2");
+    EXPECT_EQ("1"sv, smallMoved.get("a"));
+    EXPECT_EQ("2"sv, smallMoved.get("b"));
+
+    cb::xattr::Blob moveAssigned;
+    moveAssigned = std::move(smallMoved);
+    EXPECT_EQ("1"sv, moveAssigned.get("a"));
+    EXPECT_EQ("2"sv, moveAssigned.get("b"));
+}
+
+/// Assigning from a view of the Blob's own storage must not read the
+/// released storage
+TEST(XattrBlob, AssignFromOwnStorage) {
+    cb::xattr::Blob blob;
+    blob.set("a", "1");
+    blob.set("_b", "2");
+    const std::string expected{blob.finalize()};
+
+    blob.assign(blob.finalize(), false);
+    EXPECT_EQ(expected, blob.finalize());
+    blob.set("c", "3");
+    EXPECT_EQ("1"sv, blob.get("a"));
+    EXPECT_EQ("2"sv, blob.get("_b"));
+    EXPECT_EQ("3"sv, blob.get("c"));
+
+    // Move assign from a Blob borrowing our own storage
+    cb::xattr::Blob borrower(blob.finalize());
+    blob = std::move(borrower);
+    EXPECT_EQ("1"sv, blob.get("a"));
+    EXPECT_EQ("2"sv, blob.get("_b"));
+    EXPECT_EQ("3"sv, blob.get("c"));
+}
+
+/// The Blob refers to its buffer, so it must not accept a temporary string
+static_assert(!std::is_constructible_v<cb::xattr::Blob, std::string>);
+static_assert(!std::is_constructible_v<cb::xattr::Blob, const std::string>);
+static_assert(std::is_constructible_v<cb::xattr::Blob, std::string&>);
+static_assert(std::is_constructible_v<cb::xattr::Blob, const std::string&>);
+static_assert(std::is_constructible_v<cb::xattr::Blob, std::string_view>);
+
+/// set() with a key/value referring to the Blob's own storage must work
+/// even if the storage moves (remove() compacts it, growing reallocates)
+TEST(XattrBlob, SetWithViewsIntoOwnStorage) {
+    cb::xattr::Blob blob;
+    blob.set("a", R"({"a":1})");
+    blob.set("b", R"({"b":2})");
+
+    // Value referring to own storage (another key)
+    blob.set("c", blob.get("a"));
+    EXPECT_EQ(R"({"a":1})"sv, blob.get("c"));
+
+    // Value referring to its own (current) value: remove() moves it first
+    blob.set("a", blob.get("a"));
+    EXPECT_EQ(R"({"a":1})"sv, blob.get("a"));
+
+    // Large enough to force a reallocation while value refers to the blob
+    std::string big(4096, 'x');
+    blob.set("big", "\"" + big + "\"");
+    blob.set("copy", blob.get("big"));
+    EXPECT_EQ("\"" + big + "\"", blob.get("copy"));
+
+    // Key referring to own storage (the first key is "b" as "a" was
+    // moved to the end when it was set again)
+    const auto [key, value] = *blob.begin();
+    ASSERT_EQ("b"sv, key);
+    blob.set(key, R"({"new":true})");
+    EXPECT_EQ(R"({"new":true})"sv, blob.get("b"));
+
+    EXPECT_TRUE(cb::xattr::validate(blob.finalize()));
+    EXPECT_EQ(R"({"a":1})"sv, blob.get("a"));
+    EXPECT_EQ(R"({"a":1})"sv, blob.get("c"));
+}
+
+/// A view of the source buffer stays valid when the Blob is modified
+TEST(XattrBlob, SetWithViewIntoSourceBuffer) {
+    const auto doc = makeDocument();
+    cb::xattr::Blob blob(doc);
+    blob.set("copy", blob.get("_sync"));
+    EXPECT_EQ(R"({"cas":"0xdeadbeefcafefeed"})"sv, blob.get("copy"));
+    EXPECT_EQ(R"({"cas":"0xdeadbeefcafefeed"})"sv, blob.get("_sync"));
+    EXPECT_EQ(makeDocument(), doc);
 }

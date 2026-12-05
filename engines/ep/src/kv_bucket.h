@@ -766,6 +766,10 @@ public:
         compactionMaxConcurrency = to;
     }
 
+    void setCompactionMaxConcurrentTasks(size_t to) override {
+        compactionMaxConcurrentTasks = to;
+    }
+
     bool isAccessScannerEnabled() override;
 
     bool isExpPagerEnabled() override;
@@ -1666,10 +1670,17 @@ protected:
     ExTask itemFreqDecayerTask;
 
     /**
-     * Cached copy of Configuration::compaction_max_concurrent_ratio, to
-     * avoid taking that mutex on every compaction schedule.
+     * Cached copy of Configuration::compaction_max_concurrent_ratio (or
+     * magma_compaction_max_concurrent_ratio for Magma), to avoid taking that
+     * mutex on every compaction schedule.
      */
     float compactionMaxConcurrency;
+
+    /**
+     * Cached copy of Configuration::compaction_max_concurrent_tasks. When
+     * non-zero it overrides the limit derived from compactionMaxConcurrency.
+     */
+    std::atomic<size_t> compactionMaxConcurrentTasks{0};
 
     /**
      * Factory function which returns on object to handle SyncWrite timeouts
