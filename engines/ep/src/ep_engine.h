@@ -193,9 +193,9 @@ public:
             const DocKeyView& key,
             Vbid vbucket,
             const std::function<bool(const item_info&)>& filter) override;
-    cb::EngineErrorMetadataPair get_meta(CookieIface& cookie,
-                                         const DocKeyView& key,
-                                         Vbid vbucket) override;
+    cb::EngineMetadataResult get_meta(CookieIface& cookie,
+                                      const DocKeyView& key,
+                                      Vbid vbucket) override;
     cb::EngineErrorItemPair get_locked(
             CookieIface& cookie,
             const DocKeyView& key,
@@ -655,9 +655,9 @@ public:
                                  Vbid vbucket,
                                  cb::mcbp::DcpAddStreamFlag flags);
 
-    cb::EngineErrorMetadataPair getMetaInner(CookieIface& cookie,
-                                             const DocKeyView& key,
-                                             Vbid vbucket);
+    cb::EngineMetadataResult getMetaInner(CookieIface& cookie,
+                                          const DocKeyView& key,
+                                          Vbid vbucket);
 
     cb::engine_errc setWithMeta(CookieIface& cookie,
                                 const cb::mcbp::Request& request,

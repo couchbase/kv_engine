@@ -1536,7 +1536,7 @@ bool EventuallyPersistentEngine::get_item_info(const ItemIface& itm,
     return true;
 }
 
-cb::EngineErrorMetadataPair EventuallyPersistentEngine::get_meta(
+cb::EngineMetadataResult EventuallyPersistentEngine::get_meta(
         CookieIface& cookie, const DocKeyView& key, Vbid vbucket) {
     return acquireEngine(this)->getMetaInner(cookie, key, vbucket);
 }
@@ -6056,21 +6056,13 @@ cb::engine_errc EventuallyPersistentEngine::handleSeqnoPersistence(
     return cb::engine_errc::success;
 }
 
-cb::EngineErrorMetadataPair EventuallyPersistentEngine::getMetaInner(
+cb::EngineMetadataResult EventuallyPersistentEngine::getMetaInner(
         CookieIface& cookie, const DocKeyView& key, Vbid vbucket) {
-    uint32_t deleted;
-    uint8_t datatype;
-    ItemMetaData itemMeta;
-    cb::engine_errc ret = kvBucket->getMetaData(
-            key, vbucket, &cookie, itemMeta, deleted, datatype);
-
-    item_info metadata;
-
-    if (ret == cb::engine_errc::success) {
-        metadata = to_item_info(itemMeta, datatype, deleted);
+    auto result = kvBucket->getMetaData(key, vbucket, &cookie);
+    if (!result) {
+        return std::unexpected(maybeRemapStatus(result.error()));
     }
-
-    return std::make_pair(maybeRemapStatus(ret), metadata);
+    return result;
 }
 
 void EventuallyPersistentEngine::decodeSetWithMetaOptions(

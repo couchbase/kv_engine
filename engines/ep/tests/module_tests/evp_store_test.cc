@@ -1458,12 +1458,8 @@ TEST_P(EPBucketFullEvictionTest, RaceyFetchingMetaBgFetch) {
             QUEUE_BG_FETCH | HONOR_STATES | TRACK_REFERENCE | DELETE_TEMP |
             HIDE_LOCKED_CAS | TRACK_STATISTICS | GET_DELETED_VALUE);
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    ASSERT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, itemMeta, deleted, datatype));
+    ASSERT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
 
     auto* bucket = dynamic_cast<MockEPBucket*>(engine->getKVBucket());
     auto& bgFetcher = bucket->getBgFetcher(vbid, /* distributionKey */ 0);
@@ -2146,12 +2142,8 @@ TEST_P(EPBucketFullEvictionNoBloomFilterTest, RaceyFetchingDeletedMetaBgFetch) {
             QUEUE_BG_FETCH | HONOR_STATES | TRACK_REFERENCE | DELETE_TEMP |
             HIDE_LOCKED_CAS | TRACK_STATISTICS | GET_DELETED_VALUE);
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    ASSERT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, itemMeta, deleted, datatype));
+    ASSERT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
 
     auto* bucket = dynamic_cast<MockEPBucket*>(engine->getKVBucket());
     auto& bgFetcher = bucket->getBgFetcher(vbid, /* distributionKey */ 0);
@@ -2278,12 +2270,8 @@ TEST_P(EPBucketFullEvictionNoBloomFilterTest,
         ASSERT_FALSE(res.committed);
     }
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    ASSERT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, itemMeta, deleted, datatype));
+    ASSERT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
 
     runBGFetcherTask();
 
@@ -2416,12 +2404,8 @@ void EPBucketFullEvictionNoBloomFilterTest::MB_56970(CASValue casToUse) {
     }
 
     // getMetaData to trigger a meta-only bgfetch
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    ASSERT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, itemMeta, deleted, datatype));
+    ASSERT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
 
     // complete the bgfetch
     runBGFetcherTask();
@@ -2434,10 +2418,12 @@ void EPBucketFullEvictionNoBloomFilterTest::MB_56970(CASValue casToUse) {
         ASSERT_TRUE(res.committed->isTempDeletedItem());
     }
 
-    // finish the getMetaData - not important
-    ASSERT_EQ(
-            cb::engine_errc::success,
-            store->getMetaData(key, vbid, cookie, itemMeta, deleted, datatype));
+    // finish the getMetaData, keeping the tombstone's meta for the
+    // deleteWithMeta below
+    const auto metadata = store->getMetaData(key, vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ItemMetaData itemMeta{
+            metadata->cas, metadata->seqno, metadata->flags, metadata->exptime};
 
     // trigger a compaction to drop the delete
     CompactionConfig config1{1, 1, true, true, {}};

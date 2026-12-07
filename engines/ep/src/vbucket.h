@@ -1514,20 +1514,16 @@ public:
      * @param cookie the connection cookie
      * @param engine Reference to ep engine
      * @param cHandle Collections readhandle (caching mode) for this key
-     * @param[out] metadata meta information returned to the caller
-     * @param[out] deleted specifies the caller whether or not the key is
-     *                     deleted
-     * @param[out] datatype specifies the datatype of the item
      *
-     * @return the result of the operation
+     * @return the item's meta data (cas, flags, exptime, datatype,
+     *         document_state and the revision seqno in item_info::seqno), or
+     *         the error if it could not be retrieved. would_block is
+     *         returned as an error.
      */
-    cb::engine_errc getMetaData(
+    cb::EngineMetadataResult getMetaData(
             CookieIface* cookie,
             EventuallyPersistentEngine& engine,
-            const Collections::VB::CachingReadHandle& cHandle,
-            ItemMetaData& metadata,
-            uint32_t& deleted,
-            uint8_t& datatype);
+            const Collections::VB::CachingReadHandle& cHandle);
 
     /**
      * Looks up the key stats for the given {vbucket, key}.

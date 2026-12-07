@@ -64,9 +64,9 @@ struct MockEngine : public EngineIface, public DcpIface {
             Vbid vbucket,
             const std::function<bool(const item_info&)>& filter) override;
 
-    cb::EngineErrorMetadataPair get_meta(CookieIface& cookie,
-                                         const DocKeyView& key,
-                                         Vbid vbucket) override;
+    cb::EngineMetadataResult get_meta(CookieIface& cookie,
+                                      const DocKeyView& key,
+                                      Vbid vbucket) override;
 
     cb::EngineErrorItemPair get_locked(
             CookieIface& cookie,

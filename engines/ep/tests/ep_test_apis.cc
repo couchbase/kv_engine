@@ -474,14 +474,14 @@ cb::EngineErrorItemPair getl(EngineIface* h,
 }
 
 bool get_meta(EngineIface* h, std::string_view key, CookieIface* cookie) {
-    cb::EngineErrorMetadataPair out;
+    cb::EngineMetadataResult out;
 
     return get_meta(h, key, out, cookie);
 }
 
 bool get_meta(EngineIface* h,
               std::string_view key,
-              cb::EngineErrorMetadataPair& out,
+              cb::EngineMetadataResult& out,
               CookieIface* cookie) {
     DocKeyView docKey(key, DocKeyEncodesCollectionId::No);
     bool cookie_create = false;
@@ -496,7 +496,7 @@ bool get_meta(EngineIface* h,
         testHarness->destroy_cookie(cookie);
     }
 
-    return out.first == cb::engine_errc::success;
+    return out.has_value();
 }
 
 cb::engine_errc observe(EngineIface* h,

@@ -499,7 +499,7 @@ bool get_meta(EngineIface* h,
 
 bool get_meta(EngineIface* h,
               std::string_view key,
-              cb::EngineErrorMetadataPair& out,
+              cb::EngineMetadataResult& out,
               CookieIface* cookie = nullptr);
 
 cb::engine_errc set_with_meta(EngineIface* h,

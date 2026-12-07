@@ -4307,19 +4307,12 @@ TEST_P(DurabilityBucketTest, getMetaReturnsRecommitInProgress) {
     prepare->setPreparedMaybeVisible();
     store->set(*prepare, cookie);
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto res = getMeta(vbid,
-                       key,
-                       cookie,
-                       itemMeta,
-                       deleted,
-                       datatype,
-                       false /* do not expect ewouldblock */);
+    auto res =
+            getMeta(vbid, key, cookie, false /* do not expect ewouldblock */);
 
     // Verify that GetMeta failed with recommit in progress
-    ASSERT_EQ(cb::engine_errc::sync_write_re_commit_in_progress, res);
+    ASSERT_EQ(cb::engine_errc::sync_write_re_commit_in_progress,
+              getMetaStatus(res));
 }
 
 TEST_P(DurabilityEPBucketTest, ActivePersistedDurabilitySeqnosAdvanceOnSyncWrites) {

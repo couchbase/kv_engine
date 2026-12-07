@@ -46,9 +46,9 @@ bool bucket_get_item_info(Connection& c,
                           const ItemIface& item_,
                           item_info& item_info_);
 
-cb::EngineErrorMetadataPair bucket_get_meta(Cookie& cookie,
-                                            const DocKeyView& key,
-                                            Vbid vbucket);
+cb::EngineMetadataResult bucket_get_meta(Cookie& cookie,
+                                         const DocKeyView& key,
+                                         Vbid vbucket);
 
 cb::engine_errc bucket_store(
         Cookie& cookie,

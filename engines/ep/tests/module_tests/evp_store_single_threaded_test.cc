@@ -2917,28 +2917,17 @@ TEST_P(STParamPersistentBucketTest, MB_29861) {
 
     setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
     // Now read back and verify key1 has a non-zero delete time
-    ItemMetaData metadata;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
     EXPECT_EQ(cb::engine_errc::would_block,
-              store->getMetaData(makeStoredDocKey("key1"),
-                                 vbid,
-                                 cookie,
-                                 metadata,
-                                 deleted,
-                                 datatype));
+              getMetaStatus(store->getMetaData(
+                      makeStoredDocKey("key1"), vbid, cookie)));
 
     runBGFetcherTask();
-    EXPECT_EQ(cb::engine_errc::success,
-              store->getMetaData(makeStoredDocKey("key1"),
-                                 vbid,
-                                 cookie,
-                                 metadata,
-                                 deleted,
-                                 datatype));
-    EXPECT_EQ(1, deleted);
-    EXPECT_EQ(PROTOCOL_BINARY_RAW_BYTES, datatype);
-    EXPECT_NE(0, metadata.exptime); // A locally created deleteTime
+    const auto metadata =
+            store->getMetaData(makeStoredDocKey("key1"), vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    EXPECT_EQ(DocumentState::Deleted, metadata->document_state);
+    EXPECT_EQ(PROTOCOL_BINARY_RAW_BYTES, metadata->datatype);
+    EXPECT_NE(0, metadata->exptime); // A locally created deleteTime
 }
 
 /*
@@ -3021,27 +3010,20 @@ void STParameterizedBucketTest::test_replicateDeleteTime(uint32_t deleteTime) {
 
     setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
     // Now read back and verify key2 has our test deleteTime of 10
-    ItemMetaData metadata;
     uint32_t deleted = 0;
     uint8_t datatype = 0;
     time_t tombstoneTime;
     if (persistent()) {
         EXPECT_EQ(cb::engine_errc::would_block,
-                  store->getMetaData(makeStoredDocKey("key1"),
-                                     vbid,
-                                     cookie,
-                                     metadata,
-                                     deleted,
-                                     datatype));
+                  getMetaStatus(store->getMetaData(
+                          makeStoredDocKey("key1"), vbid, cookie)));
         runBGFetcherTask();
-        EXPECT_EQ(cb::engine_errc::success,
-                  store->getMetaData(makeStoredDocKey("key1"),
-                                     vbid,
-                                     cookie,
-                                     metadata,
-                                     deleted,
-                                     datatype));
-        tombstoneTime = metadata.exptime;
+        const auto metadata =
+                store->getMetaData(makeStoredDocKey("key1"), vbid, cookie);
+        ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+        deleted = metadata->document_state == DocumentState::Deleted;
+        datatype = metadata->datatype;
+        tombstoneTime = metadata->exptime;
     } else {
         //  Ephemeral tombstone time is not in the expiry field, we can only
         // check the value by directly peeking at the StoredValue
@@ -3065,22 +3047,15 @@ void STParameterizedBucketTest::test_replicateDeleteTime(uint32_t deleteTime) {
     datatype = 0;
     if (persistent()) {
         EXPECT_EQ(cb::engine_errc::would_block,
-                  store->getMetaData(makeStoredDocKey("key2"),
-                                     vbid,
-                                     cookie,
-                                     metadata,
-                                     deleted,
-                                     datatype));
+                  getMetaStatus(store->getMetaData(
+                          makeStoredDocKey("key2"), vbid, cookie)));
         runBGFetcherTask();
-        EXPECT_EQ(cb::engine_errc::success,
-                  store->getMetaData(makeStoredDocKey("key2"),
-                                     vbid,
-                                     cookie,
-                                     metadata,
-                                     deleted,
-                                     datatype));
-
-        tombstoneTime = metadata.exptime;
+        const auto metadata =
+                store->getMetaData(makeStoredDocKey("key2"), vbid, cookie);
+        ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+        deleted = metadata->document_state == DocumentState::Deleted;
+        datatype = metadata->datatype;
+        tombstoneTime = metadata->exptime;
     } else {
         auto vb = store->getVBucket(vbid);
         auto ro = vb->ht.findForRead(makeStoredDocKey("key2"),
@@ -3352,12 +3327,10 @@ TEST_P(XattrSystemUserTest, pre_expiry_xattrs) {
                           {cb::engine_errc::success},
                           PROTOCOL_BINARY_DATATYPE_XATTR);
 
-    ItemMetaData metadata;
-    uint32_t deleted;
-    uint8_t datatype;
-    kvbucket.getMetaData(makeStoredDocKey("key"), vbid, cookie, metadata,
-                         deleted, datatype);
-    auto prev_revseqno = metadata.revSeqno;
+    auto prev_revseqno =
+            kvbucket.getMetaData(makeStoredDocKey("key"), vbid, cookie)
+                    .value()
+                    .seqno;
     EXPECT_EQ(1, prev_revseqno) << "Unexpected revision sequence number";
     itm.setRevSeqno(1);
     kvbucket.processExpiredItem(itm, ep_real_time() + 1, ExpireBy::Pager);
@@ -3390,11 +3363,11 @@ TEST_P(XattrSystemUserTest, pre_expiry_xattrs) {
     EXPECT_TRUE(new_blob.get("meta").empty())
             << "The meta attribute should be gone";
 
-    kvbucket.getMetaData(makeStoredDocKey("key"), vbid, cookie, metadata,
-                         deleted, datatype);
-    EXPECT_EQ(prev_revseqno + 1, metadata.revSeqno) <<
-             "Unexpected revision sequence number";
-
+    EXPECT_EQ(prev_revseqno + 1,
+              kvbucket.getMetaData(makeStoredDocKey("key"), vbid, cookie)
+                      .value()
+                      .seqno)
+            << "Unexpected revision sequence number";
 }
 
 // Test that we can push a DCP_DELETION which pretends to be from a delete
@@ -4748,21 +4721,16 @@ TEST_P(STParamPersistentBucketTest, testRetainErroneousTombstones) {
     }
 
     // Now read back and verify key1 has a non-zero delete time
-    ItemMetaData metadata;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
     ASSERT_EQ(cb::engine_errc::would_block,
-              store->getMetaData(
-                      key1, vbid, cookie, metadata, deleted, datatype));
+              getMetaStatus(store->getMetaData(key1, vbid, cookie)));
 
     auto vb = store->getVBucket(vbid);
 
     runBGFetcherTask();
-    ASSERT_EQ(cb::engine_errc::success,
-              store->getMetaData(
-                      key1, vbid, cookie, metadata, deleted, datatype));
-    ASSERT_EQ(1, deleted);
-    ASSERT_EQ(0, metadata.exptime);
+    const auto metadata = store->getMetaData(key1, vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
+    ASSERT_EQ(0, metadata->exptime);
 
     // Run compaction. Ensure that compaction hasn't purged the tombstone
     runCompaction(vbid, 3);
@@ -4815,19 +4783,14 @@ TEST_P(STParamPersistentBucketTest,
     flush_vbucket_to_disk(vbid);
 
     // Now read back and verify key1 has a non-zero delete time
-    ItemMetaData metadata;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
     ASSERT_EQ(cb::engine_errc::would_block,
-              store->getMetaData(
-                      key1, vbid, cookie, metadata, deleted, datatype));
+              getMetaStatus(store->getMetaData(key1, vbid, cookie)));
 
     runBGFetcherTask();
-    ASSERT_EQ(cb::engine_errc::success,
-              store->getMetaData(
-                      key1, vbid, cookie, metadata, deleted, datatype));
-    ASSERT_EQ(1, deleted);
-    ASSERT_NE(0, metadata.exptime); // A locally created deleteTime
+    const auto metadata = store->getMetaData(key1, vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
+    ASSERT_NE(0, metadata->exptime); // A locally created deleteTime
 
     // deleted key1 should be purged
     TimeTraveller jamie(
@@ -7294,18 +7257,13 @@ void STParamPersistentBucketTest::
 
     auto fetchDocAndCheck = [&]() {
         if (fetchMetaOnly) {
-            ItemMetaData metadata;
-            uint32_t deleted;
-            uint8_t datatype;
             ASSERT_EQ(cb::engine_errc::would_block,
-                      store->getMetaData(
-                              key, vbid, cookie, metadata, deleted, datatype));
+                      getMetaStatus(store->getMetaData(key, vbid, cookie)));
             runBGFetcherTask();
-            ASSERT_EQ(cb::engine_errc::success,
-                      store->getMetaData(
-                              key, vbid, cookie, metadata, deleted, datatype));
-            EXPECT_TRUE(deleted);
-            EXPECT_EQ(PROTOCOL_BINARY_RAW_BYTES, datatype);
+            const auto metadata = store->getMetaData(key, vbid, cookie);
+            ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+            EXPECT_EQ(DocumentState::Deleted, metadata->document_state);
+            EXPECT_EQ(PROTOCOL_BINARY_RAW_BYTES, metadata->datatype);
         } else {
             // Fetch entire document and check sanitized.
             auto options = static_cast<get_options_t>(

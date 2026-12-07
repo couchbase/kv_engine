@@ -1789,16 +1789,13 @@ GetValue KVBucket::getInternal(const DocKeyView& key,
     }
 }
 
-cb::engine_errc KVBucket::getMetaData(const DocKeyView& key,
-                                      Vbid vbucket,
-                                      CookieIface* cookie,
-                                      ItemMetaData& metadata,
-                                      uint32_t& deleted,
-                                      uint8_t& datatype) {
+cb::EngineMetadataResult KVBucket::getMetaData(const DocKeyView& key,
+                                               Vbid vbucket,
+                                               CookieIface* cookie) {
     Expects(cookie);
     auto lr = lookupVBucket(vbucket);
     if (!lr) {
-        return lr.error();
+        return std::unexpected(lr.error());
     }
     auto vb = std::move(*lr);
 
@@ -1808,7 +1805,7 @@ cb::engine_errc KVBucket::getMetaData(const DocKeyView& key,
     if (vb->getState() == vbucket_state_dead ||
         vb->getState() == vbucket_state_replica) {
         ++stats.numNotMyVBuckets;
-        return cb::engine_errc::not_my_vbucket;
+        return std::unexpected(cb::engine_errc::not_my_vbucket);
     }
 
     { // collections read scope
@@ -1816,11 +1813,10 @@ cb::engine_errc KVBucket::getMetaData(const DocKeyView& key,
         if (!cHandle.valid()) {
             engine.setUnknownCollectionErrorContext(*cookie,
                                                     cHandle.getManifestUid());
-            return cb::engine_errc::unknown_collection;
+            return std::unexpected(cb::engine_errc::unknown_collection);
         }
 
-        return vb->getMetaData(
-                cookie, engine, cHandle, metadata, deleted, datatype);
+        return vb->getMetaData(cookie, engine, cHandle);
     }
 }
 
@@ -2122,15 +2118,11 @@ cb::engine_errc KVBucket::unlockKey(const DocKeyView& key,
             // Release HashBucketLock so that vb->getMetaData() can acquire it.
             res.lock.getHTLock().unlock();
 
-            ItemMetaData itemMeta;
-            uint32_t deleted;
-            uint8_t datatype;
-            auto ret = vb->getMetaData(
-                    cookie, engine, cHandle, itemMeta, deleted, datatype);
-            if (ret != cb::engine_errc::success) {
-                return ret;
+            const auto meta = vb->getMetaData(cookie, engine, cHandle);
+            if (!meta) {
+                return meta.error();
             }
-            if (deleted) {
+            if (meta->document_state == DocumentState::Deleted) {
                 return cb::engine_errc::no_such_key;
             }
 

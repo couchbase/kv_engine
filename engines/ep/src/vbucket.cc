@@ -3173,14 +3173,10 @@ GetValue VBucket::getInternal(VBucketStateLockRef vbStateLock,
     return {};
 }
 
-cb::engine_errc VBucket::getMetaData(
+cb::EngineMetadataResult VBucket::getMetaData(
         CookieIface* cookie,
         EventuallyPersistentEngine& engine,
-        const Collections::VB::CachingReadHandle& cHandle,
-        ItemMetaData& metadata,
-        uint32_t& deleted,
-        uint8_t& datatype) {
-    deleted = 0;
+        const Collections::VB::CachingReadHandle& cHandle) {
     auto htRes = ht.findForRead(
             cHandle.getKey(), TrackReference::Yes, WantsDeleted::Yes);
     auto* v = htRes.storedValue;
@@ -3188,37 +3184,35 @@ cb::engine_errc VBucket::getMetaData(
 
     if (v) {
         if (v->isPreparedMaybeVisible()) {
-            return cb::engine_errc::sync_write_re_commit_in_progress;
+            return std::unexpected(
+                    cb::engine_errc::sync_write_re_commit_in_progress);
         }
         stats.numOpsGetMeta++;
         if (v->isTempInitialItem()) {
             // Need bg meta fetch.
-            return bgFetch(
-                    std::move(hbl), cHandle.getKey(), *v, cookie, engine, true);
+            return std::unexpected(bgFetch(std::move(hbl),
+                                           cHandle.getKey(),
+                                           *v,
+                                           cookie,
+                                           engine,
+                                           true));
         }
-        if (v->isTempNonExistentItem()) {
-            metadata.cas = v->getCas();
-            return cb::engine_errc::no_such_key;
-        }
-        if (cHandle.isLogicallyDeleted(v->getBySeqno())) {
-            return cb::engine_errc::no_such_key;
-        }
-        if (v->isTempDeletedItem() || v->isDeleted() ||
-            v->isExpired(ep_real_time())) {
-            deleted |= GET_META_ITEM_DELETED_FLAG;
+        if (v->isTempNonExistentItem() ||
+            cHandle.isLogicallyDeleted(v->getBySeqno())) {
+            return std::unexpected(cb::engine_errc::no_such_key);
         }
 
-        if (v->isLocked(ep_current_time())) {
-            metadata.cas = static_cast<uint64_t>(-1);
-        } else {
-            metadata.cas = v->getCas();
-        }
-        metadata.flags = v->getFlags();
-        metadata.exptime = v->getExptime();
-        metadata.revSeqno = v->getRevSeqno();
-        datatype = v->getDatatype();
-
-        return cb::engine_errc::success;
+        const bool deleted = v->isTempDeletedItem() || v->isDeleted() ||
+                             v->isExpired(ep_real_time());
+        return item_info{.cas = v->isLocked(ep_current_time())
+                                        ? std::numeric_limits<uint64_t>::max()
+                                        : v->getCas(),
+                         .seqno = v->getRevSeqno(),
+                         .exptime = v->getExptime(),
+                         .flags = v->getFlags(),
+                         .datatype = v->getDatatype(),
+                         .document_state = deleted ? DocumentState::Deleted
+                                                   : DocumentState::Alive};
     }
 
     // The key wasn't found. However, this may be because it was previously
@@ -3231,11 +3225,11 @@ cb::engine_errc VBucket::getMetaData(
     // existent on disk by the bloomfilter.
 
     if (maybeKeyExistsInFilter(cHandle.getKey())) {
-        return addTempItemAndBGFetch(
-                std::move(hbl), cHandle.getKey(), cookie, engine, true);
+        return std::unexpected(addTempItemAndBGFetch(
+                std::move(hbl), cHandle.getKey(), cookie, engine, true));
     }
     stats.numOpsGetMeta++;
-    return cb::engine_errc::no_such_key;
+    return std::unexpected(cb::engine_errc::no_such_key);
 }
 
 cb::engine_errc VBucket::getKeyStats(

@@ -117,12 +117,9 @@ public:
                         CookieIface* cookie,
                         get_options_t options) override;
 
-    cb::engine_errc getMetaData(const DocKeyView& key,
-                                Vbid vbucket,
-                                CookieIface* cookie,
-                                ItemMetaData& metadata,
-                                uint32_t& deleted,
-                                uint8_t& datatype) override;
+    cb::EngineMetadataResult getMetaData(const DocKeyView& key,
+                                         Vbid vbucket,
+                                         CookieIface* cookie) override;
 
     cb::engine_errc setWithMeta(
             Item& item,

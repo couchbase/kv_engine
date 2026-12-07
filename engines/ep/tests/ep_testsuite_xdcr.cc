@@ -65,12 +65,12 @@ static enum test_result test_get_meta(EngineIface* h) {
     auto temp = get_int_stat(h, "ep_num_ops_get_meta");
     checkeq(0, temp, "Expect zero getMeta ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
 
     ItemMetaData metadata(it->getCas(), it->getRevSeqno(),
                           it->getFlags(), it->getExptime());
-    verifyMetaData(metadata, errorMetaPair.second);
+    verifyMetaData(metadata, *metaResult);
 
     // check the stat again
     temp = get_int_stat(h, "ep_num_ops_get_meta");
@@ -94,12 +94,12 @@ static enum test_result test_get_meta_with_extras(EngineIface* h) {
     auto temp = get_int_stat(h, "ep_num_ops_get_meta");
     checkeq(0, temp, "Expect zero getMeta ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     ItemMetaData metadata1(it1->getCas(), it1->getRevSeqno(),
                            it1->getFlags(), it1->getExptime());
-    verifyMetaData(metadata1, errorMetaPair.second);
+    verifyMetaData(metadata1, *metaResult);
     // check the stat again
     temp = get_int_stat(h, "ep_num_ops_get_meta");
     checkeq(1, temp, "Expect one getMeta op");
@@ -115,9 +115,8 @@ static enum test_result test_get_meta_with_extras(EngineIface* h) {
 
         wait_for_warmup_complete(h);
 
-        check_expression(get_meta(h, key1, errorMetaPair),
-                         "Expected to get meta");
-        verifyMetaData(metadata1, errorMetaPair.second);
+        check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
+        verifyMetaData(metadata1, *metaResult);
     }
 
     return SUCCESS;
@@ -146,25 +145,25 @@ static enum test_result test_get_meta_deleted(EngineIface* h) {
     int temp = get_int_stat(h, "ep_num_ops_get_meta");
    checkeq(0, temp, "Expect zero getMeta ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
-    checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
-            "Expected deleted flag to be set");
-    checkeq(errorMetaPair.second.seqno, (it->getRevSeqno() + 1),
-          "Expected seqno to match");
-    checkne(errorMetaPair.second.cas, it->getCas(),
-          "Expected cas to be different");
-    checkeq(uint32_t{0},
-            errorMetaPair.second.flags,
-            "Expected flags to be zeroed on the tombstone");
+   cb::EngineMetadataResult metaResult;
+   check_expression(get_meta(h, key, metaResult), "Expected to get meta");
+   checkeq(DocumentState::Deleted,
+           metaResult->document_state,
+           "Expected deleted flag to be set");
+   checkeq(metaResult->seqno,
+           (it->getRevSeqno() + 1),
+           "Expected seqno to match");
+   checkne(metaResult->cas, it->getCas(), "Expected cas to be different");
+   checkeq(uint32_t{0},
+           metaResult->flags,
+           "Expected flags to be zeroed on the tombstone");
 
-    // check the stat again
-    temp = get_int_stat(h, "ep_num_ops_get_meta");
-    checkeq(1, temp, "Expect one getMeta op");
+   // check the stat again
+   temp = get_int_stat(h, "ep_num_ops_get_meta");
+   checkeq(1, temp, "Expect one getMeta op");
 
-    h->release(*i);
-    return SUCCESS;
+   h->release(*i);
+   return SUCCESS;
 }
 
 static enum test_result test_get_meta_nonexistent(EngineIface* h) {
@@ -174,18 +173,18 @@ static enum test_result test_get_meta_nonexistent(EngineIface* h) {
     int temp = get_int_stat(h, "ep_num_ops_get_meta");
    checkeq(0, temp, "Expect zero getMeta ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(!get_meta(h, key, errorMetaPair),
-                     "Expected get meta to return false");
-    checkeq(cb::engine_errc::no_such_key,
-            errorMetaPair.first,
-            "Expected no_such_key");
+   cb::EngineMetadataResult metaResult;
+   check_expression(!get_meta(h, key, metaResult),
+                    "Expected get meta to return false");
+   checkeq(cb::engine_errc::no_such_key,
+           metaResult.error(),
+           "Expected no_such_key");
 
-    // check the stat again
-    temp = get_int_stat(h, "ep_num_ops_get_meta");
-    checkeq(1, temp, "Expect one getMeta ops");
+   // check the stat again
+   temp = get_int_stat(h, "ep_num_ops_get_meta");
+   checkeq(1, temp, "Expect one getMeta ops");
 
-    return SUCCESS;
+   return SUCCESS;
 }
 
 static enum test_result test_get_meta_with_get(EngineIface* h) {
@@ -201,23 +200,22 @@ static enum test_result test_get_meta_with_get(EngineIface* h) {
     int temp = get_int_stat(h, "ep_num_ops_get_meta");
    checkeq(0, temp, "Expect zero getMeta ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+   cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
-    auto ret = get(h, nullptr, key1, Vbid(0));
-    checkeq(cb::engine_errc::success, ret.first,
-            "Expected get success");
-    ret.second.reset();
-    // check the stat again
-    temp = get_int_stat(h, "ep_num_ops_get_meta");
+   check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
+   auto ret = get(h, nullptr, key1, Vbid(0));
+   checkeq(cb::engine_errc::success, ret.first, "Expected get success");
+   ret.second.reset();
+   // check the stat again
+   temp = get_int_stat(h, "ep_num_ops_get_meta");
    checkeq(1, temp, "Expect one getMeta op");
 
     // test get_meta followed by get for a deleted key. should fail.
    checkeq(cb::engine_errc::success, del(h, key1, 0, Vbid(0)), "Delete failed");
    wait_for_flusher_to_settle(h);
-   check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+   check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
    checkeq(DocumentState::Deleted,
-           errorMetaPair.second.document_state,
+           metaResult->document_state,
            "Expected deleted flag to be set");
    checkeq(cb::engine_errc::no_such_key,
            get(h, nullptr, key1, Vbid(0)).first,
@@ -227,10 +225,10 @@ static enum test_result test_get_meta_with_get(EngineIface* h) {
    checkeq(2, temp, "Expect more getMeta ops");
 
    // test get_meta followed by get for a nonexistent key. should fail.
-   check_expression(!get_meta(h, key2, errorMetaPair),
+   check_expression(!get_meta(h, key2, metaResult),
                     "Expected get meta to return false");
    checkeq(cb::engine_errc::no_such_key,
-           errorMetaPair.first,
+           metaResult.error(),
            "Expected no_such_key");
    checkeq(cb::engine_errc::no_such_key,
            get(h, nullptr, key2, Vbid(0)).first,
@@ -260,9 +258,9 @@ static enum test_result test_get_meta_with_set(EngineIface* h) {
             get_int_stat(h, "ep_num_ops_get_meta"),
             "Expect zero getMeta ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     checkeq(cb::engine_errc::success,
             store(h, nullptr, StoreSemantics::Set, key1, "someothervalue"),
             "Failed set.");
@@ -282,12 +280,12 @@ static enum test_result test_get_meta_with_set(EngineIface* h) {
     wait_for_flusher_to_settle(h);
 
     wait_for_stat_to_be(h, "curr_items", 0);
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
     checkPersistentBucketTempItems(h, 1);
 
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
     checkeq(cb::engine_errc::success,
             store(h, nullptr, StoreSemantics::Set, key1, "someothervalue"),
@@ -303,10 +301,10 @@ static enum test_result test_get_meta_with_set(EngineIface* h) {
             "Expect more getMeta ops");
 
     // test get_meta followed by set for a nonexistent key. should pass.
-    check_expression(!get_meta(h, key2, errorMetaPair),
+    check_expression(!get_meta(h, key2, metaResult),
                      "Expected get meta to return false");
     checkeq(cb::engine_errc::no_such_key,
-            errorMetaPair.first,
+            metaResult.error(),
             "Expected no_such_key");
     checkeq(cb::engine_errc::success,
             store(h, nullptr, StoreSemantics::Set, key2, "someothervalue"),
@@ -332,21 +330,19 @@ static enum test_result test_get_meta_with_delete(EngineIface* h) {
     int temp = get_int_stat(h, "ep_num_ops_get_meta");
    checkeq(0, temp, "Expect zero getMeta ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+   cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
-    checkeq(cb::engine_errc::success,
-            del(h, key1, 0, Vbid(0)),
-            "Delete failed");
-    // check the stat
-    temp = get_int_stat(h, "ep_num_ops_get_meta");
+   check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
+   checkeq(cb::engine_errc::success, del(h, key1, 0, Vbid(0)), "Delete failed");
+   // check the stat
+   temp = get_int_stat(h, "ep_num_ops_get_meta");
    checkeq(1, temp, "Expect one getMeta op");
 
     // test get_meta followed by delete for a deleted key. should fail.
     wait_for_flusher_to_settle(h);
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
     checkeq(cb::engine_errc::no_such_key,
             del(h, key1, 0, Vbid(0)),
@@ -356,10 +352,10 @@ static enum test_result test_get_meta_with_delete(EngineIface* h) {
     checkeq(2, temp, "Expect more getMeta op");
 
     // test get_meta followed by delete for a nonexistent key. should fail.
-    check_expression(!get_meta(h, key2, errorMetaPair),
+    check_expression(!get_meta(h, key2, metaResult),
                      "Expected get meta to return false");
     checkeq(cb::engine_errc::no_such_key,
-            errorMetaPair.first,
+            metaResult.error(),
             "Expected no_such_key");
     checkeq(cb::engine_errc::no_such_key,
             del(h, key2, 0, Vbid(0)),
@@ -395,14 +391,14 @@ static enum test_result test_get_meta_with_xattr(EngineIface* h) {
         wait_for_flusher_to_settle(h);
     }
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
     // Check that the datatype is XATTR (at engine level the datatype is always
     // returned).
-    check_expression(get_meta(h, key, errorMetaPair, cookie),
+    check_expression(get_meta(h, key, metaResult, cookie),
                      "Get meta command failed");
     checkeq(PROTOCOL_BINARY_DATATYPE_XATTR,
-            errorMetaPair.second.datatype,
+            metaResult->datatype,
             "Datatype is not XATTR");
 
     if (isPersistentBucket(h)) {
@@ -410,9 +406,9 @@ static enum test_result test_get_meta_with_xattr(EngineIface* h) {
         evict_key(h, key);
 
         // This should result in a bg fetch
-        check_expression(get_meta(h, key, errorMetaPair, cookie),
+        check_expression(get_meta(h, key, metaResult, cookie),
                          "Get meta command failed");
-        auto datatype = errorMetaPair.second.datatype;
+        auto datatype = metaResult->datatype;
         // the document may have been compressed when written; this is
         // acceptable but the datatype mysteriously becoming something unrelated
         // would be a bug. Just ignore snappy here.
@@ -475,13 +471,13 @@ static enum test_result test_get_meta_mb23905(EngineIface* h) {
             decayingSleep(&sleepTime);
         }
 
-        cb::EngineErrorMetadataPair errorMetaPair;
-        check_expression(get_meta(h, key, errorMetaPair, cookie),
+        cb::EngineMetadataResult metaResult;
+        check_expression(get_meta(h, key, metaResult, cookie),
                          "Get meta command failed");
         // TODO MB-53859: Once couchstore reports snappy for getMeta if the
         //                doc is compressed this can expect XATTR|SNAPPY.
         //                for now, ignore snappy as only magma will report it
-        auto datatype = errorMetaPair.second.datatype;
+        auto datatype = metaResult->datatype;
         if (get_str_stat(h, "ep_backend") == "magma") {
             datatype &= ~PROTOCOL_BINARY_DATATYPE_SNAPPY;
         }
@@ -489,7 +485,7 @@ static enum test_result test_get_meta_mb23905(EngineIface* h) {
                 datatype,
                 "Datatype is not XATTR");
         checkeq(DocumentState::Deleted,
-                errorMetaPair.second.document_state,
+                metaResult->document_state,
                 "Expected deleted flag to be set");
     }
 
@@ -635,12 +631,12 @@ static enum test_result test_delete_with_meta_deleted(EngineIface* h) {
     wait_for_flusher_to_settle(h);
     wait_for_stat_to_be(h, "curr_items", 0);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
     // get metadata of deleted key
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
     checkPersistentBucketTempItems(h, 1);
@@ -674,15 +670,16 @@ static enum test_result test_delete_with_meta_deleted(EngineIface* h) {
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expected zero temp_items");
 
     // get metadata again to verify that delete with meta was successful
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
-    checkeq(static_cast<uint64_t>(itm_meta.revSeqno), errorMetaPair.second.seqno,
+    checkeq(static_cast<uint64_t>(itm_meta.revSeqno),
+            metaResult->seqno,
             "Expected seqno to match");
-    checkeq(itm_meta.cas, errorMetaPair.second.cas, "Expected cas to match");
+    checkeq(itm_meta.cas, metaResult->cas, "Expected cas to match");
     checkeq(uint32_t{0},
-            errorMetaPair.second.flags,
+            metaResult->flags,
             "Expected flags to be zeroed on the tombstone");
 
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
@@ -728,18 +725,18 @@ static enum test_result test_delete_with_meta_nonexistent(EngineIface* h) {
     wait_for_stat_to_be(h, "curr_items", 0);
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expected zero temp_items");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
     // get metadata to verify that delete with meta was successful
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
     checkeq(static_cast<uint64_t>(itm_meta.revSeqno),
-            errorMetaPair.second.seqno,
+            metaResult->seqno,
             "Expected seqno to match");
-    checkeq(itm_meta.cas, errorMetaPair.second.cas, "Expected cas to match");
+    checkeq(itm_meta.cas, metaResult->cas, "Expected cas to match");
     checkeq(uint32_t{0},
-            errorMetaPair.second.flags,
+            metaResult->flags,
             "Expected flags to be zeroed on the tombstone");
 
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
@@ -824,9 +821,9 @@ static enum test_result test_delete_with_meta_race_with_set(EngineIface* h) {
             "Failed set.");
     wait_for_flusher_to_settle(h);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
 
     // do a concurrent set that changes the cas
     checkeq(cb::engine_errc::success,
@@ -835,8 +832,7 @@ static enum test_result test_delete_with_meta_race_with_set(EngineIface* h) {
 
     // attempt delete_with_meta. should fail since cas is no longer valid.
     checkeq(cb::engine_errc::key_already_exists,
-            del_with_meta(
-                    h, key1, Vbid(0), &itm_meta, errorMetaPair.second.cas),
+            del_with_meta(h, key1, Vbid(0), &itm_meta, metaResult->cas),
             "Expected invalid cas error");
     // check the stat
     temp = get_int_stat(h, "ep_num_ops_del_meta");
@@ -852,9 +848,9 @@ static enum test_result test_delete_with_meta_race_with_set(EngineIface* h) {
             "Delete failed");
     wait_for_flusher_to_settle(h);
 
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
 
     // do a concurrent set that changes the cas
@@ -863,8 +859,7 @@ static enum test_result test_delete_with_meta_race_with_set(EngineIface* h) {
             "Failed set.");
 
     checkeq(cb::engine_errc::key_already_exists,
-            del_with_meta(
-                    h, key1, Vbid(0), &itm_meta, errorMetaPair.second.cas),
+            del_with_meta(h, key1, Vbid(0), &itm_meta, metaResult->cas),
             "Expected invalid cas error");
     // check the stat
     temp = get_int_stat(h, "ep_num_ops_del_meta");
@@ -891,12 +886,12 @@ static enum test_result test_delete_with_meta_race_with_delete(EngineIface* h) {
             "Failed set.");
     wait_for_flusher_to_settle(h);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
 
     //Store the CAS. This will be used in a subsequent delete_with_meta call
-    uint64_t cas_from_store = errorMetaPair.second.cas;
+    uint64_t cas_from_store = metaResult->cas;
 
     //Do a concurrent delete. This should modify the CAS
     checkeq(cb::engine_errc::success,
@@ -904,14 +899,14 @@ static enum test_result test_delete_with_meta_race_with_delete(EngineIface* h) {
             "Delete failed");
 
     //Get the latest meta data
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
 
     //Populate the item meta data in such a way, so that we will pass
     //conflict resolution
-    ItemMetaData itm_meta(errorMetaPair.second.cas,
-                          errorMetaPair.second.seqno + 1,
-                          errorMetaPair.second.flags,
-                          errorMetaPair.second.exptime);
+    ItemMetaData itm_meta(metaResult->cas,
+                          metaResult->seqno + 1,
+                          metaResult->flags,
+                          metaResult->exptime);
 
     // attempt delete_with_meta. should fail since cas is no longer valid.
     checkeq(cb::engine_errc::key_already_exists,
@@ -928,9 +923,9 @@ static enum test_result test_delete_with_meta_race_with_delete(EngineIface* h) {
 
     // do get_meta for the deleted key
     wait_for_flusher_to_settle(h);
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
 
     // do a concurrent delete
@@ -954,10 +949,10 @@ static enum test_result test_delete_with_meta_race_with_delete(EngineIface* h) {
     //
 
     // do get_meta for a nonexisting key
-    check_expression(!get_meta(h, key2, errorMetaPair),
+    check_expression(!get_meta(h, key2, metaResult),
                      "Expected get meta to return false");
     checkeq(cb::engine_errc::no_such_key,
-            errorMetaPair.first,
+            metaResult.error(),
             "Expected no_such_key");
 
     // do a concurrent delete
@@ -965,10 +960,10 @@ static enum test_result test_delete_with_meta_race_with_delete(EngineIface* h) {
             del(h, key1, 0, Vbid(0)),
             "Delete failed");
 
-    // attempt delete_with_meta. should pass.
+    // attempt delete_with_meta, with a cas of 0 as key2 does not exist.
+    // should pass.
     checkeq(cb::engine_errc::success,
-            del_with_meta(
-                    h, key2, Vbid(0), &itm_meta, errorMetaPair.second.cas),
+            del_with_meta(h, key2, Vbid(0), &itm_meta, 0),
             "Expected delete OK");
     checkeq(cb::mcbp::Status::Success, last_status.load(),
           "Expected delete_with_meta success");
@@ -1001,13 +996,13 @@ static enum test_result test_set_with_meta(EngineIface* h) {
     wait_for_flusher_to_settle(h);
 
     // get metadata for the key
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     checkeq(1, get_int_stat(h, "curr_items"), "Expect one item");
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expect zero temp item");
 
     // this is the cas to be used with a subsequent set with meta
-    uint64_t cas_for_set = errorMetaPair.second.cas;
+    uint64_t cas_for_set = metaResult->cas;
     // init some random metadata
     ItemMetaData itm_meta(
             0xdeadbeef, 10, 0xdeadbeef, ep_convert_to_expiry_time(300));
@@ -1071,21 +1066,15 @@ static enum test_result test_set_with_meta(EngineIface* h) {
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expect zero temp item");
 
     // get metadata again to verify that set with meta was successful
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
-    checkeq(uint64_t{10},
-            errorMetaPair.second.seqno,
-            "Expected seqno to match");
-    checkeq(uint64_t{0xdeadbeef},
-            errorMetaPair.second.cas,
-            "Expected cas to match");
-    checkeq(uint32_t{0xdeadbeef},
-            errorMetaPair.second.flags,
-            "Expected flags to match");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
+    checkeq(uint64_t{10}, metaResult->seqno, "Expected seqno to match");
+    checkeq(uint64_t{0xdeadbeef}, metaResult->cas, "Expected cas to match");
+    checkeq(uint32_t{0xdeadbeef}, metaResult->flags, "Expected flags to match");
 
     //disable getting vb uuid and seqno as extras
     testHarness->set_mutation_extras_handling(cookie, false);
     itm_meta.revSeqno++;
-    cas_for_set = errorMetaPair.second.cas;
+    cas_for_set = metaResult->cas;
     checkeq(cb::engine_errc::success,
             set_with_meta(h,
                           key,
@@ -1139,17 +1128,11 @@ static enum test_result test_set_with_meta_by_force(EngineIface* h) {
     wait_for_flusher_to_settle(h);
 
     // get metadata again to verify that the warmup loads an item correctly.
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
-    checkeq(uint64_t{10},
-            errorMetaPair.second.seqno,
-            "Expected seqno to match");
-    checkeq(uint64_t{0xdeadbeef},
-            errorMetaPair.second.cas,
-            "Expected cas to match");
-    checkeq(uint32_t{0xdeadbeef},
-            errorMetaPair.second.flags,
-            "Expected flags to match");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
+    checkeq(uint64_t{10}, metaResult->seqno, "Expected seqno to match");
+    checkeq(uint64_t{0xdeadbeef}, metaResult->cas, "Expected cas to match");
+    checkeq(uint32_t{0xdeadbeef}, metaResult->flags, "Expected flags to match");
 
     check_key_value(h, key, val, strlen(val));
 
@@ -1180,18 +1163,18 @@ static enum test_result test_set_with_meta_deleted(EngineIface* h) {
     wait_for_flusher_to_settle(h);
     wait_for_stat_to_be(h, "curr_items", 0);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
     // get metadata for the key
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
     checkPersistentBucketTempItems(h, 1);
 
     // this is the cas to be used with a subsequent set with meta
-    uint64_t cas_for_set = errorMetaPair.second.cas;
+    uint64_t cas_for_set = metaResult->cas;
     // init some random metadata
     ItemMetaData itm_meta(
             0xdeadbeef, 10, 0xdeadbeef, 1735689600); // expires in 2025
@@ -1223,9 +1206,9 @@ static enum test_result test_set_with_meta_deleted(EngineIface* h) {
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expected zero temp_items");
 
     // get metadata again to verify that set with meta was successful
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     ItemMetaData metadata(0xdeadbeef, 10, 0xdeadbeef, 1735689600);
-    verifyMetaData(metadata, errorMetaPair.second);
+    verifyMetaData(metadata, *metaResult);
     checkeq(1, get_int_stat(h, "curr_items"), "Expected single curr_items");
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expected zero temp_items");
 
@@ -1239,18 +1222,19 @@ static enum test_result test_set_with_meta_nonexistent(EngineIface* h) {
     // check the stat
     checkeq(0, get_int_stat(h, "ep_num_ops_set_meta"), "Expect zero ops");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
     // get metadata for the key
-    check_expression(!get_meta(h, key, errorMetaPair),
+    check_expression(!get_meta(h, key, metaResult),
                      "Expected get meta to return false");
     checkeq(cb::engine_errc::no_such_key,
-            errorMetaPair.first,
+            metaResult.error(),
             "Expected no_such_key");
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
 
-    // this is the cas to be used with a subsequent set with meta
-    uint64_t cas_for_set = errorMetaPair.second.cas;
+    // this is the cas to be used with a subsequent set with meta, 0 as the
+    // key does not exist
+    uint64_t cas_for_set = 0;
     // init some random metadata
     ItemMetaData itm_meta(
             0xdeadbeef, 10, 0xdeadbeef, 1735689600); // expires in 2025
@@ -1278,9 +1262,9 @@ static enum test_result test_set_with_meta_nonexistent(EngineIface* h) {
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expected zero temp_items");
 
     // get metadata again to verify that set with meta was successful
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     ItemMetaData metadata(0xdeadbeef, 10, 0xdeadbeef, 1735689600);
-    verifyMetaData(metadata, errorMetaPair.second);
+    verifyMetaData(metadata, *metaResult);
     checkeq(0, get_int_stat(h, "curr_temp_items"), "Expected zero temp_items");
     checkeq(1, get_int_stat(h, "curr_items"), "Expected single curr_items");
 
@@ -1302,8 +1286,8 @@ static enum test_result test_set_with_meta_race_with_set(EngineIface* h) {
             store(h, nullptr, StoreSemantics::Set, key1, "somevalue"),
             "Failed set.");
     wait_for_flusher_to_settle(h);
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
 
     // do a concurrent set that changes the cas
     checkeq(cb::engine_errc::success,
@@ -1311,13 +1295,12 @@ static enum test_result test_set_with_meta_race_with_set(EngineIface* h) {
             "Failed set.");
 
     // attempt set_with_meta. should fail since cas is no longer valid.
-    ItemMetaData meta(errorMetaPair.second.cas,
-                      errorMetaPair.second.seqno + 2,
-                      errorMetaPair.second.flags,
-                      errorMetaPair.second.exptime);
+    ItemMetaData meta(metaResult->cas,
+                      metaResult->seqno + 2,
+                      metaResult->flags,
+                      metaResult->exptime);
     checkeq(cb::engine_errc::key_already_exists,
-            set_with_meta(
-                    h, key1, {}, Vbid(0), &meta, errorMetaPair.second.cas),
+            set_with_meta(h, key1, {}, Vbid(0), &meta, metaResult->cas),
             "Expected invalid cas error");
     // check the stat
     temp = get_int_stat(h, "ep_num_ops_set_meta");
@@ -1332,9 +1315,9 @@ static enum test_result test_set_with_meta_race_with_set(EngineIface* h) {
             del(h, key1, 0, Vbid(0)),
             "Delete failed");
     wait_for_flusher_to_settle(h);
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
 
     // do a concurrent set that changes the cas
@@ -1343,13 +1326,12 @@ static enum test_result test_set_with_meta_race_with_set(EngineIface* h) {
             "Failed set.");
 
     // attempt set_with_meta. should fail since cas is no longer valid.
-    meta = ItemMetaData(errorMetaPair.second.cas,
-                        errorMetaPair.second.seqno + 2,
-                        errorMetaPair.second.flags,
-                        errorMetaPair.second.exptime);
+    meta = ItemMetaData(metaResult->cas,
+                        metaResult->seqno + 2,
+                        metaResult->flags,
+                        metaResult->exptime);
     checkeq(cb::engine_errc::key_already_exists,
-            set_with_meta(
-                    h, key1, {}, Vbid(0), &meta, errorMetaPair.second.cas),
+            set_with_meta(h, key1, {}, Vbid(0), &meta, metaResult->cas),
             "Expected invalid cas error");
     // check the stat
     temp = get_int_stat(h, "ep_num_ops_set_meta");
@@ -1374,8 +1356,8 @@ static enum test_result test_set_with_meta_race_with_delete(EngineIface* h) {
             store(h, nullptr, StoreSemantics::Set, key1, "somevalue"),
             "Failed set.");
     wait_for_flusher_to_settle(h);
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
 
     // do a concurrent delete that changes the cas
     checkeq(cb::engine_errc::success,
@@ -1383,18 +1365,12 @@ static enum test_result test_set_with_meta_race_with_delete(EngineIface* h) {
             "Delete failed");
 
     // attempt set_with_meta. should fail since cas is no longer valid.
-    ItemMetaData meta(errorMetaPair.second.cas,
-                      errorMetaPair.second.seqno,
-                      errorMetaPair.second.flags,
-                      errorMetaPair.second.exptime);
+    ItemMetaData meta(metaResult->cas,
+                      metaResult->seqno,
+                      metaResult->flags,
+                      metaResult->exptime);
     checkeq(cb::engine_errc::no_such_key,
-            set_with_meta(h,
-                          key1,
-                          {},
-                          Vbid(0),
-                          &meta,
-                          errorMetaPair.second.cas,
-                          true),
+            set_with_meta(h, key1, {}, Vbid(0), &meta, metaResult->cas, true),
             fmt::format("Expected invalid cas error (KEY_EXISTS or"
                         " KEY_ENOENT), got: {}",
                         last_status.load()));
@@ -1410,9 +1386,9 @@ static enum test_result test_set_with_meta_race_with_delete(EngineIface* h) {
 
     // do get_meta for the deleted key
     wait_for_flusher_to_settle(h);
-    check_expression(get_meta(h, key1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key1, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
 
     // do a concurrent delete. should fail.
@@ -1421,18 +1397,12 @@ static enum test_result test_set_with_meta_race_with_delete(EngineIface* h) {
             "Delete failed");
 
     // attempt set_with_meta. should pass since cas is still valid.
-    meta = ItemMetaData(errorMetaPair.second.cas,
-                        errorMetaPair.second.seqno,
-                        errorMetaPair.second.flags,
-                        errorMetaPair.second.exptime);
+    meta = ItemMetaData(metaResult->cas,
+                        metaResult->seqno,
+                        metaResult->flags,
+                        metaResult->exptime);
     checkeq(cb::engine_errc::success,
-            set_with_meta(h,
-                          key1,
-                          {},
-                          Vbid(0),
-                          &meta,
-                          errorMetaPair.second.cas,
-                          true),
+            set_with_meta(h, key1, {}, Vbid(0), &meta, metaResult->cas, true),
             "Expected item to be stored");
     checkeq(cb::mcbp::Status::Success, last_status.load(), "Expected success");
     // check the stat
@@ -1445,10 +1415,10 @@ static enum test_result test_set_with_meta_race_with_delete(EngineIface* h) {
     //
 
     // do get_meta for a nonexisting key
-    check_expression(!get_meta(h, key2, errorMetaPair),
+    check_expression(!get_meta(h, key2, metaResult),
                      "Expected get meta to return false");
     checkeq(cb::engine_errc::no_such_key,
-            errorMetaPair.first,
+            metaResult.error(),
             "Expected no_such_key");
 
     // do a concurrent delete. should fail.
@@ -1483,15 +1453,15 @@ static enum test_result test_set_with_meta_xattr(EngineIface* h) {
             store(h, nullptr, StoreSemantics::Set, key, value_data),
             "Failed set.");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
 
     //init the meta data
-    ItemMetaData itm_meta(errorMetaPair.second.cas,
-                          errorMetaPair.second.seqno,
-                          errorMetaPair.second.flags,
-                          errorMetaPair.second.exptime);
+    ItemMetaData itm_meta(metaResult->cas,
+                          metaResult->seqno,
+                          metaResult->flags,
+                          metaResult->exptime);
 
     int force = 0;
     if (testHarness->get_current_testcase()->cfg.find(
@@ -1509,7 +1479,7 @@ static enum test_result test_set_with_meta_xattr(EngineIface* h) {
                           {data.data(), data.size()},
                           Vbid(0),
                           &itm_meta,
-                          errorMetaPair.second.cas,
+                          metaResult->cas,
                           force,
                           PROTOCOL_BINARY_DATATYPE_XATTR,
                           cookie),
@@ -1575,15 +1545,14 @@ static enum test_result test_delete_with_meta_xattr(EngineIface* h) {
     }
 
     // Get the metadata so we can build a del_with_meta
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key1, errorMetaPair), "Failed get_meta(key1)");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key1, metaResult), "Failed get_meta(key1)");
 
     // Init the meta data for a successful delete
-    ItemMetaData itm_meta(
-            errorMetaPair.second.cas + 1, // +1 for CAS conflicts
-            errorMetaPair.second.seqno + 1, // +1 for seqno conflicts
-            errorMetaPair.second.flags,
-            errorMetaPair.second.exptime);
+    ItemMetaData itm_meta(metaResult->cas + 1, // +1 for CAS conflicts
+                          metaResult->seqno + 1, // +1 for seqno conflicts
+                          metaResult->flags,
+                          metaResult->exptime);
 
     int force = 0;
     if (testHarness->get_current_testcase()->cfg.find(
@@ -1658,19 +1627,15 @@ static enum test_result test_delete_with_meta_xattr(EngineIface* h) {
 }
 
 static enum test_result test_exp_persisted_set_del(EngineIface* h) {
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(!get_meta(h, "key3", errorMetaPair),
+    check_expression(!get_meta(h, "key3", metaResult),
                      "Expected get_meta() to fail");
 
+    // key3 does not exist, so use a cas of 0
     ItemMetaData itm_meta(1, 1, 0, 0);
     checkeq(cb::engine_errc::success,
-            set_with_meta(h,
-                          "key3",
-                          "val0",
-                          Vbid(0),
-                          &itm_meta,
-                          errorMetaPair.second.cas),
+            set_with_meta(h, "key3", "val0", Vbid(0), &itm_meta, 0),
             "Expected item to be stored");
 
     itm_meta.revSeqno = 2;
@@ -1698,13 +1663,10 @@ static enum test_result test_exp_persisted_set_del(EngineIface* h) {
     wait_for_flusher_to_settle(h);
     wait_for_stat_to_be(h, "curr_items", 0);
 
-    check_expression(get_meta(h, "key3", errorMetaPair),
-                     "Expected to get meta");
-    checkeq(uint64_t{4}, errorMetaPair.second.seqno, "Expected seqno to match");
-    checkne(uint64_t{3},
-            errorMetaPair.second.cas,
-            "Expected cas to be different");
-    checkeq(uint32_t{0}, errorMetaPair.second.flags, "Expected flags to match");
+    check_expression(get_meta(h, "key3", metaResult), "Expected to get meta");
+    checkeq(uint64_t{4}, metaResult->seqno, "Expected seqno to match");
+    checkne(uint64_t{3}, metaResult->cas, "Expected cas to be different");
+    checkeq(uint32_t{0}, metaResult->flags, "Expected flags to match");
 
     return SUCCESS;
 }
@@ -1740,12 +1702,12 @@ static enum test_result test_temp_item_deletion(EngineIface* h) {
     auto* cookie = testHarness->create_cookie(h);
     testHarness->set_ewouldblock_handling(cookie, false);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(!get_meta(h, k1, errorMetaPair, cookie),
+    check_expression(!get_meta(h, k1, metaResult, cookie),
                      "Expected get_meta to fail (EWOULDBLOCK)");
     checkeq(cb::engine_errc::would_block,
-            errorMetaPair.first,
+            metaResult.error(),
             "Expected EWOULDBLOCK");
 
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
@@ -1757,10 +1719,10 @@ static enum test_result test_temp_item_deletion(EngineIface* h) {
     testHarness->set_ewouldblock_handling(cookie, true);
     ExecutorPool::get()->setNumReadersExactly(1);
 
-    check_expression(get_meta(h, k1, errorMetaPair, cookie),
+    check_expression(get_meta(h, k1, metaResult, cookie),
                      "Expected get_meta to succeed");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
 
     // Even though 2 get_meta calls are made, we may have one or two bg fetches
@@ -1772,10 +1734,10 @@ static enum test_result test_temp_item_deletion(EngineIface* h) {
 
     // Do get_meta for a non-existing key.
     char const* k2 = "k2";
-    check_expression(!get_meta(h, k2, errorMetaPair),
+    check_expression(!get_meta(h, k2, metaResult),
                      "Expected get meta to return false");
     checkeq(cb::engine_errc::no_such_key,
-            errorMetaPair.first,
+            metaResult.error(),
             "Expected no_such_key");
 
     // This call for get_meta may or may not result in bg fetch because
@@ -2212,11 +2174,11 @@ static enum test_result test_getMeta_with_item_eviction(EngineIface* h) {
 
     Item *it = reinterpret_cast<Item*>(i);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
     ItemMetaData metadata(it->getCas(), it->getRevSeqno(),
                           it->getFlags(), it->getExptime());
-    verifyMetaData(metadata, errorMetaPair.second);
+    verifyMetaData(metadata, *metaResult);
 
     h->release(*i);
     return SUCCESS;
@@ -2528,14 +2490,12 @@ static enum test_result test_cas_regeneration(EngineIface* h) {
             "Expected item to be stored");
     checkeq(cb::mcbp::Status::Success, last_status.load(), "Expected success");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, "key", errorMetaPair), "Failed to get_meta");
+    check_expression(get_meta(h, "key", metaResult), "Failed to get_meta");
 
     // CAS must be what we set.
-    checkeq(itemMeta.cas,
-            errorMetaPair.second.cas,
-            "CAS is not the value we stored");
+    checkeq(itemMeta.cas, metaResult->cas, "CAS is not the value we stored");
 
     itemMeta.cas++;
 
@@ -2563,9 +2523,9 @@ static enum test_result test_cas_regeneration(EngineIface* h) {
     checkeq(cb::mcbp::Status::Success, last_status.load(),
             "Expected success");
 
-    check_expression(get_meta(h, "key", errorMetaPair), "Failed to get_meta");
+    check_expression(get_meta(h, "key", metaResult), "Failed to get_meta");
 
-    uint64_t cas = errorMetaPair.second.cas;
+    uint64_t cas = metaResult->cas;
     // Check item has a new CAS
     checkne(itemMeta.cas, cas, "CAS was not regenerated");
 
@@ -2585,10 +2545,10 @@ static enum test_result test_cas_regeneration(EngineIface* h) {
     checkeq(cb::mcbp::Status::Success, last_status.load(),
             "Expected success");
 
-    check_expression(get_meta(h, "key", errorMetaPair), "Failed to get_meta");
+    check_expression(get_meta(h, "key", metaResult), "Failed to get_meta");
     // Check item has a new CAS
-    checkne(itemMeta.cas, errorMetaPair.second.cas, "CAS was not regenerated");
-    checkne(cas, errorMetaPair.second.cas, "CAS was not regenerated");
+    checkne(itemMeta.cas, metaResult->cas, "CAS was not regenerated");
+    checkne(cas, metaResult->cas, "CAS was not regenerated");
     return SUCCESS;
 }
 
@@ -2618,12 +2578,10 @@ static enum test_result test_cas_regeneration_del_with_meta(EngineIface* h) {
             last_status.load(),
             "Expected success");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key, errorMetaPair), "Failed to get_meta");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key, metaResult), "Failed to get_meta");
     // CAS must be what we set.
-    checkeq(itemMeta.cas,
-            errorMetaPair.second.cas,
-            "CAS is not the value we stored");
+    checkeq(itemMeta.cas, metaResult->cas, "CAS is not the value we stored");
 
     itemMeta.cas++;
 
@@ -2649,8 +2607,8 @@ static enum test_result test_cas_regeneration_del_with_meta(EngineIface* h) {
             last_status.load(),
             "Expected success");
 
-    check_expression(get_meta(h, key, errorMetaPair), "Failed to get_meta");
-    uint64_t cas = errorMetaPair.second.cas;
+    check_expression(get_meta(h, key, metaResult), "Failed to get_meta");
+    uint64_t cas = metaResult->cas;
     // Check item has a new CAS
     checkne(itemMeta.cas, cas, "CAS was not regenerated");
 
@@ -2669,10 +2627,10 @@ static enum test_result test_cas_regeneration_del_with_meta(EngineIface* h) {
             last_status.load(),
             "Expected success");
 
-    check_expression(get_meta(h, key, errorMetaPair), "Failed to get_meta");
+    check_expression(get_meta(h, key, metaResult), "Failed to get_meta");
     // Check item has a new CAS
-    checkne(itemMeta.cas, errorMetaPair.second.cas, "CAS was not regenerated");
-    checkne(cas, errorMetaPair.second.cas, "CAS was not regenerated");
+    checkne(itemMeta.cas, metaResult->cas, "CAS was not regenerated");
+    checkne(cas, metaResult->cas, "CAS was not regenerated");
 
     return SUCCESS;
 }
@@ -3083,12 +3041,12 @@ static enum test_result test_mb_59744_set_meta_lww_after_locked(
             "Expected SetWithMeta with CAS+1 to succeed");
 
     // 5. Check document has indeed been updated with new CAS / seqno.
-    cb::EngineErrorMetadataPair meta;
-    check_expression(get_meta(h, key, meta, cookie),
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key, metaResult, cookie),
                      "Expected GetMeta to succeed");
-    checkeq(itemMeta.cas, meta.second.cas, "Expected CAS to be updated");
+    checkeq(itemMeta.cas, metaResult->cas, "Expected CAS to be updated");
     checkeq(uint64_t(itemMeta.revSeqno),
-            meta.second.seqno,
+            metaResult->seqno,
             "Expected revid to be updated");
 
     testHarness->destroy_cookie(cookie);

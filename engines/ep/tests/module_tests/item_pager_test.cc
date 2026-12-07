@@ -2743,9 +2743,6 @@ TEST_P(STExpiryPagerTest, MB_25650) {
     auto vb = store->getVBucket(Vbid(0));
 
     auto key_1 = makeStoredDocKey("key_1");
-    ItemMetaData metadata;
-    uint32_t deleted;
-    uint8_t datatype;
 
     // Ephemeral doesn't bgfetch, persistent full-eviction already had to
     // perform a bgfetch to check key_1 no longer exists in the above
@@ -2755,14 +2752,11 @@ TEST_P(STExpiryPagerTest, MB_25650) {
                                         : cb::engine_errc::success;
 
     // Bring document meta back into memory and run expiry on it
-    EXPECT_EQ(err,
-              store->getMetaData(
-                      key_1, vbid, cookie, metadata, deleted, datatype));
+    EXPECT_EQ(err, getMetaStatus(store->getMetaData(key_1, vbid, cookie)));
     if (persistent()) {
         runBGFetcherTask();
         EXPECT_EQ(cb::engine_errc::success,
-                  store->getMetaData(
-                          key_1, vbid, cookie, metadata, deleted, datatype));
+                  getMetaStatus(store->getMetaData(key_1, vbid, cookie)));
     }
 
     // Original bug is that we would segfault running the pager here
@@ -2812,8 +2806,6 @@ TEST_P(STExpiryPagerTest, MB_25671) {
     // key_1 has been expired
     auto key_1 = makeStoredDocKey("key_1");
     ItemMetaData metadata;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
 
     // Ephemeral doesn't bgfetch, persistent full-eviction already had to
     // perform a bgfetch to check key_1 no longer exists in the above
@@ -2823,14 +2815,11 @@ TEST_P(STExpiryPagerTest, MB_25671) {
                                         : cb::engine_errc::success;
 
     // Bring the deleted key back with a getMeta call
-    EXPECT_EQ(err,
-              store->getMetaData(
-                      key_1, vbid, cookie, metadata, deleted, datatype));
+    EXPECT_EQ(err, getMetaStatus(store->getMetaData(key_1, vbid, cookie)));
     if (persistent()) {
         runBGFetcherTask();
         EXPECT_EQ(cb::engine_errc::success,
-                  store->getMetaData(
-                          key_1, vbid, cookie, metadata, deleted, datatype));
+                  getMetaStatus(store->getMetaData(key_1, vbid, cookie)));
     }
 
     uint64_t cas = 0;
@@ -3375,15 +3364,10 @@ TEST_P(MB_32669, expire_a_compressed_and_evicted_xattr_document) {
     runItemCompressor();
 
     // 2.1) And validate the document is now snappy
-    ItemMetaData metadata;
-    uint32_t deleted;
-    uint8_t datatype;
-
-    EXPECT_EQ(
-            cb::engine_errc::success,
-            store->getMetaData(key, vbid, cookie, metadata, deleted, datatype));
+    const auto metadata = store->getMetaData(key, vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
     ASSERT_EQ(PROTOCOL_BINARY_DATATYPE_SNAPPY,
-              datatype & PROTOCOL_BINARY_DATATYPE_SNAPPY);
+              metadata->datatype & PROTOCOL_BINARY_DATATYPE_SNAPPY);
 
     // 3) Evict key so it is no longer resident.
     evict_key(vbid, key);
@@ -3729,13 +3713,9 @@ TEST_P(STNoBloomFilterExpiryPagerTest, TempInitialNotCleanUpNotExpired) {
     setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
     auto key = makeStoredDocKey("key");
 
-    ItemMetaData metadata;
-    uint32_t deleted;
-    uint8_t datatype;
     // GetMeta for a non-existent document
-    EXPECT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, metadata, deleted, datatype));
+    EXPECT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
 
     auto vb = store->getVBucket(vbid);
     ASSERT_TRUE(vb);
@@ -3756,13 +3736,9 @@ TEST_P(STNoBloomFilterExpiryPagerTest, TempNonExistentCleanedUpNotExpired) {
     // TempNonExistent item
     auto key = makeStoredDocKey("key");
 
-    ItemMetaData metadata;
-    uint32_t deleted;
-    uint8_t datatype;
     // GetMeta for a non-existent document
-    EXPECT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, metadata, deleted, datatype));
+    EXPECT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
     // Allow the BGFetch to complete
     runBGFetcherTask();
 
@@ -3790,12 +3766,8 @@ TEST_P(STNoBloomFilterExpiryPagerTest, TempDeletedCleanedUpNotExpired) {
     auto vb = store->getVBucket(vbid);
     ASSERT_TRUE(vb);
 
-    ItemMetaData metadata;
-    uint32_t deleted;
-    uint8_t datatype;
-    EXPECT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, metadata, deleted, datatype));
+    EXPECT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
     runBGFetcherTask();
     // Verify that the item is TempDeleted
     {

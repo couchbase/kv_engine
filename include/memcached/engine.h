@@ -17,6 +17,7 @@
 #include <memcached/types.h>
 #include <memcached/vbucket.h>
 #include <sys/types.h>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -98,7 +99,11 @@ using GET_SERVER_API = ServerApi* (*)();
 namespace cb {
 using EngineErrorItemPair = std::pair<cb::engine_errc, cb::unique_item_ptr>;
 
-using EngineErrorMetadataPair = std::pair<engine_errc, item_info>;
+/**
+ * The meta data of an item, or the reason it could not be returned. Note
+ * that the error may be would_block.
+ */
+using EngineMetadataResult = std::expected<item_info, engine_errc>;
 
 enum class StoreIfStatus {
     Continue,
@@ -401,9 +406,10 @@ struct EngineIface {
      * @param key the key to look up
      * @param vbucket the virtual bucket id
      *
-     * @return  Pair (cb::engine_errc::success, Metadata) if all goes well
+     * @return the item's meta data, or the error if it could not be
+     *         retrieved
      */
-    [[nodiscard]] virtual cb::EngineErrorMetadataPair get_meta(
+    [[nodiscard]] virtual cb::EngineMetadataResult get_meta(
             CookieIface& cookie, const DocKeyView& key, Vbid vbucket) = 0;
 
     /**

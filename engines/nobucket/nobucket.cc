@@ -75,10 +75,10 @@ public:
         return cb::makeEngineErrorItemPair(cb::engine_errc::no_bucket);
     }
 
-    cb::EngineErrorMetadataPair get_meta(CookieIface& cookie,
-                                         const DocKeyView& key,
-                                         Vbid vbucket) override {
-        return cb::EngineErrorMetadataPair(cb::engine_errc::no_bucket, {});
+    cb::EngineMetadataResult get_meta(CookieIface& cookie,
+                                      const DocKeyView& key,
+                                      Vbid vbucket) override {
+        return std::unexpected(cb::engine_errc::no_bucket);
     }
 
     cb::EngineErrorItemPair get_locked(CookieIface&,

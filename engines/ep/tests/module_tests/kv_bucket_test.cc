@@ -1177,12 +1177,8 @@ TEST_P(KVBucketParamTest, SetPreserveTtlOverTempInitialItem) {
 
     // getMetaData must bgfetch to find the tombstone, so it adds a
     // temp-initial item to the HashTable. Don't run the bgfetch yet.
-    uint32_t deleted = 0;
-    ItemMetaData itemMeta;
-    auto datatype = PROTOCOL_BINARY_RAW_BYTES;
-    ASSERT_EQ(
-            cb::engine_errc::would_block,
-            store->getMetaData(key, vbid, cookie, itemMeta, deleted, datatype));
+    ASSERT_EQ(cb::engine_errc::would_block,
+              getMetaStatus(store->getMetaData(key, vbid, cookie)));
 
     auto vb = store->getVBucket(vbid);
     ASSERT_TRUE(vb);
@@ -1591,12 +1587,8 @@ TEST_P(KVBucketParamTest, mb22824) {
     store_item(Vbid(0), key, "value", 1);
     TimeTraveller docBrown(20);
 
-    uint32_t deleted = false;
-    ItemMetaData itemMeta1;
-    auto datatype = PROTOCOL_BINARY_RAW_BYTES;
-    EXPECT_EQ(cb::engine_errc::success,
-              store->getMetaData(
-                      key, vbid, cookie, itemMeta1, deleted, datatype));
+    const auto metadata = store->getMetaData(key, vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
 
     uint64_t cas = 0;
     ItemMetaData itemMeta2;
@@ -1612,7 +1604,7 @@ TEST_P(KVBucketParamTest, mb22824) {
                                 mutation_descr));
 
     // Should be getting the same CAS from the failed delete as getMetaData
-    EXPECT_EQ(itemMeta1.cas, itemMeta2.cas);
+    EXPECT_EQ(metadata->cas, itemMeta2.cas);
 }
 
 /**
@@ -1744,29 +1736,21 @@ void KVBucketTest::storeAndDeleteItem(Vbid vbid,
     flushVBucketToDiskIfPersistent(vbid, 1);
 }
 
-cb::engine_errc KVBucketTest::getMeta(Vbid vbid,
-                                      const DocKeyView key,
-                                      CookieIface* cookie,
-                                      ItemMetaData& itemMeta,
-                                      uint32_t& deleted,
-                                      uint8_t& datatype,
-                                      bool retryOnEWouldBlock) {
-    auto doGetMetaData = [&]() {
-        return store->getMetaData(
-                key, vbid, cookie, itemMeta, deleted, datatype);
-    };
-
-    auto engineResult = doGetMetaData();
+cb::EngineMetadataResult KVBucketTest::getMeta(Vbid vbid,
+                                               const DocKeyView key,
+                                               CookieIface* cookie,
+                                               bool retryOnEWouldBlock) {
+    auto result = store->getMetaData(key, vbid, cookie);
     if (engine->getConfiguration().getBucketTypeString() == "persistent" &&
         retryOnEWouldBlock) {
-        EXPECT_EQ(cb::engine_errc::would_block, engineResult);
+        EXPECT_EQ(cb::engine_errc::would_block, getMetaStatus(result));
         // Manually run the bgfetch task, and re-attempt getMetaData
         runBGFetcherTask();
 
-        engineResult = doGetMetaData();
+        result = store->getMetaData(key, vbid, cookie);
     }
 
-    return engineResult;
+    return result;
 }
 
 TEST_P(KVBucketParamTest, lockKeyTempDeletedTest) {
@@ -1775,14 +1759,11 @@ TEST_P(KVBucketParamTest, lockKeyTempDeletedTest) {
     auto key = makeStoredDocKey("key");
     storeAndDeleteItem(vbid, key, std::string("value"));
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto engineResult = getMeta(vbid, key, cookie, itemMeta, deleted, datatype);
+    const auto metadata = getMeta(vbid, key, cookie);
 
     // Verify that GetMeta succeeded; and metadata is correct.
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    ASSERT_TRUE(deleted);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
 
     int expTempItems = 0;
     if (engine->getConfiguration().getBucketTypeString() == "persistent") {
@@ -1824,14 +1805,11 @@ TEST_P(KVBucketParamTest, unlockKeyTempDeletedTest) {
 
     flushVBucketToDiskIfPersistent(vbid, 1);
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto engineResult = getMeta(vbid, key, cookie, itemMeta, deleted, datatype);
+    const auto metadata = getMeta(vbid, key, cookie);
 
     // Verify that GetMeta succeeded; and metadata is correct.
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    ASSERT_TRUE(deleted);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
 
     int expTempItems = 0;
     if (engine->getConfiguration().getBucketTypeString() == "persistent") {
@@ -2006,12 +1984,9 @@ TEST_P(KVBucketParamTest, replaceTempDeletedTest) {
     auto key = makeStoredDocKey("key");
     storeAndDeleteItem(vbid, key, std::string("value"));
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto engineResult = getMeta(vbid, key, cookie, itemMeta, deleted, datatype);
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    ASSERT_TRUE(deleted);
+    const auto metadata = getMeta(vbid, key, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
 
     int expTempItems = 0;
     if (engine->getConfiguration().getBucketTypeString() == "persistent") {
@@ -2032,14 +2007,11 @@ TEST_P(KVBucketParamTest, statsVKeyTempDeletedTest) {
     auto key = makeStoredDocKey("key");
     storeAndDeleteItem(vbid, key, std::string("value"));
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto engineResult = getMeta(vbid, key, cookie, itemMeta, deleted, datatype);
+    const auto metadata = getMeta(vbid, key, cookie);
 
     // Verify that GetMeta succeeded; and metadata is correct.
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    ASSERT_TRUE(deleted);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
 
     int expTempItems = 0;
     cb::engine_errc expRetCode = cb::engine_errc::not_supported;
@@ -2060,13 +2032,10 @@ TEST_P(KVBucketParamTest, getAndUpdateTtlTempDeletedItemTest) {
     auto key = makeStoredDocKey("key");
     storeAndDeleteItem(vbid, key, std::string("value"));
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto engineResult = getMeta(vbid, key, cookie, itemMeta, deleted, datatype);
+    const auto metadata = getMeta(vbid, key, cookie);
     // Verify that GetMeta succeeded; and metadata is correct.
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    ASSERT_TRUE(deleted);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
 
     int expTempItems = 0;
     if (engine->getConfiguration().getBucketTypeString() == "persistent") {
@@ -2089,14 +2058,11 @@ TEST_P(KVBucketParamTest, validateKeyTempDeletedItemTest) {
     auto key = makeStoredDocKey("key");
     storeAndDeleteItem(vbid, key, std::string("value"));
 
-    ItemMetaData itemMeta;
-    uint32_t deleted;
-    uint8_t datatype;
-    auto engineResult = getMeta(vbid, key, cookie, itemMeta, deleted, datatype);
+    const auto metadata = getMeta(vbid, key, cookie);
 
     // Verify that GetMeta succeeded; and metadata is correct.
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    ASSERT_TRUE(deleted);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
 
     int expTempItems = 0;
     if (engine->getConfiguration().getBucketTypeString() == "persistent") {
@@ -2185,33 +2151,17 @@ TEST_P(KVBucketParamTest, MB_25948) {
     flushVBucketToDiskIfPersistent(vbid, 1);
 
     // 3. GetMeta for key1, retrieving the tombstone
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto doGetMetaData = [&]() {
-        return store->getMetaData(
-                key, vbid, cookie, itemMeta, deleted, datatype);
-    };
-
-    auto engineResult = doGetMetaData();
-
-    if (engine->getConfiguration().getBucketTypeString() == "persistent") {
-        EXPECT_EQ(cb::engine_errc::would_block, engineResult);
-        // Manually run the bgfetch task, and re-attempt getMetaData
-        runBGFetcherTask();
-
-        engineResult = doGetMetaData();
-    }
+    const auto metadata = getMeta(vbid, key, cookie);
     // Verify that GetMeta succeeded; and metadata is correct.
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    ASSERT_TRUE(deleted);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    ASSERT_EQ(DocumentState::Deleted, metadata->document_state);
     // strip off Snappy, as magma and couchstore differ in whether they
     // report Snappy datatype in response to getMeta (even though both
     // actually compressed the document)
     // TODO MB-53859: make couchstore report Snappy "accurately" for meta-only
-    datatype &= ~PROTOCOL_BINARY_DATATYPE_SNAPPY;
-    ASSERT_EQ(PROTOCOL_BINARY_DATATYPE_XATTR, datatype);
-    ASSERT_EQ(item.getFlags(), itemMeta.flags);
+    ASSERT_EQ(PROTOCOL_BINARY_DATATYPE_XATTR,
+              metadata->datatype & ~PROTOCOL_BINARY_DATATYPE_SNAPPY);
+    ASSERT_EQ(item.getFlags(), metadata->flags);
     // CAS and revSeqno not checked as changed when the document was expired.
 
     // 4. Now get deleted value - we want to retrieve the _sync field.
@@ -2706,26 +2656,18 @@ TEST_P(KVBucketParamTest, MB_27162) {
          evict_key(vbid, key);
      }
 
-     ItemMetaData itemMeta;
-     uint32_t deleted = 0;
-     uint8_t datatype = 0;
-     auto doGetMetaData = [&]() {
-        return store->getMetaData(
-                key, vbid, cookie, itemMeta, deleted, datatype);
-     };
-
-     auto engineResult = doGetMetaData();
+     auto result = store->getMetaData(key, vbid, cookie);
 
      if (isPersistent() && isFullEviction()) {
-         ASSERT_EQ(cb::engine_errc::would_block, engineResult);
+         ASSERT_EQ(cb::engine_errc::would_block, getMetaStatus(result));
          // Manually run the bgfetch task, and re-attempt getMetaData
          runBGFetcherTask();
 
-         engineResult = doGetMetaData();
+         result = store->getMetaData(key, vbid, cookie);
      }
      // Verify that GetMeta succeeded; and metadata is correct.
-     ASSERT_EQ(cb::engine_errc::success, engineResult);
-     EXPECT_EQ(3, itemMeta.revSeqno);
+     ASSERT_EQ(cb::engine_errc::success, getMetaStatus(result));
+     EXPECT_EQ(3, result->seqno);
 }
 
 TEST_P(KVBucketParamTest, numberOfVBucketsInState) {

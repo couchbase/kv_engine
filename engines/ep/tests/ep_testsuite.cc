@@ -751,14 +751,14 @@ static enum test_result test_expiry_with_xattr(EngineIface* h) {
 
     testHarness->time_travel(11);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, "test_expiry", errorMetaPair, cookie),
+    check_expression(get_meta(h, "test_expiry", metaResult, cookie),
                      "Get meta command failed");
-    auto prev_revseqno = errorMetaPair.second.seqno;
+    auto prev_revseqno = metaResult->seqno;
 
     checkeq(PROTOCOL_BINARY_DATATYPE_XATTR,
-            errorMetaPair.second.datatype,
+            metaResult->datatype,
             "Datatype is not XATTR");
 
     auto ret = get(h, cookie, key, Vbid(0), DocStateFilter::AliveOrDeleted);
@@ -766,10 +766,10 @@ static enum test_result test_expiry_with_xattr(EngineIface* h) {
             ret.first,
             "Unable to get a deleted item");
 
-    check_expression(get_meta(h, "test_expiry", errorMetaPair, cookie),
+    check_expression(get_meta(h, "test_expiry", metaResult, cookie),
                      "Get meta command failed");
 
-    checkeq(errorMetaPair.second.seqno,
+    checkeq(metaResult->seqno,
             prev_revseqno + 1,
             "rev seqno must have incremented by 1");
 
@@ -4401,28 +4401,25 @@ static enum test_result test_revid(EngineIface* h) {
                 store(h, nullptr, StoreSemantics::Set, "test_revid", "foo"),
                 "Failed to store a value");
 
-        cb::EngineErrorMetadataPair erroMetaPair;
-        check_expression(get_meta(h, "test_revid", erroMetaPair),
+        cb::EngineMetadataResult metaResult;
+        check_expression(get_meta(h, "test_revid", metaResult),
                          "Get meta failed");
-        checkeq(ii, erroMetaPair.second.seqno, "Unexpected sequence number");
+        checkeq(ii, metaResult->seqno, "Unexpected sequence number");
     }
 
     return SUCCESS;
 }
 
 static enum test_result test_regression_mb4314(EngineIface* h) {
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(!get_meta(h, "test_regression_mb4314", errorMetaPair),
+    cb::EngineMetadataResult metaResult;
+    check_expression(!get_meta(h, "test_regression_mb4314", metaResult),
                      "Expected get_meta() to fail");
 
+    // The key does not exist, so use a cas of 0
     ItemMetaData itm_meta(0xdeadbeef, 10, 0xdeadbeef, 0);
     checkeq(cb::engine_errc::success,
-            set_with_meta(h,
-                          "test_regression_mb4314",
-                          {},
-                          Vbid(0),
-                          &itm_meta,
-                          errorMetaPair.second.cas),
+            set_with_meta(
+                    h, "test_regression_mb4314", {}, Vbid(0), &itm_meta, 0),
             "Expected to store item");
 
     // Now try to read the item back:
@@ -4703,11 +4700,11 @@ static enum test_result test_observe_temp_item(EngineIface* h) {
     wait_for_flusher_to_settle(h);
     wait_for_stat_to_be(h, "curr_items", 0);
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, k1, errorMetaPair), "Expected to get meta");
+    check_expression(get_meta(h, k1, metaResult), "Expected to get meta");
     checkeq(DocumentState::Deleted,
-            errorMetaPair.second.document_state,
+            metaResult->document_state,
             "Expected deleted flag to be set");
     checkeq(0, get_int_stat(h, "curr_items"), "Expected zero curr_items");
 

@@ -52,6 +52,17 @@ struct PersistedStats;
 }
 
 /**
+ * Get the status of a getMetaData call, for tests which check the status
+ * without reading the meta data.
+ *
+ * @param result the result of the getMetaData call
+ * @return success if the result holds meta data, otherwise its error
+ */
+inline cb::engine_errc getMetaStatus(const cb::EngineMetadataResult& result) {
+    return result ? cb::engine_errc::success : result.error();
+}
+
+/**
  * Test fixture for KVBucket unit tests.
  *
  * Will create the appropriate subclass of KVBucket (EPBucket /
@@ -232,21 +243,15 @@ public:
      * @param vbid     vbucket id where the key needs to be stored
      * @param key      key for which meta data needs to be retrieved
      * @param cookie   cookie for the connection
-     * @param itemMeta meta data for the item
-     * @param deleted  whether deleted or not
-     * @param datatype datatype of the item
      * @param retryOnEWouldBlock whether to bgfetch and repeat the
      * request on a persistent bucket if the result is EWOULDBLOCK
      *
-     * @result engine error code signifying result of the operation
+     * @return the meta data, or the error if it could not be retrieved
      */
-    cb::engine_errc getMeta(Vbid vbid,
-                            const DocKeyView key,
-                            CookieIface* cookie,
-                            ItemMetaData& itemMeta,
-                            uint32_t& deleted,
-                            uint8_t& datatype,
-                            bool retryOnEWouldBlock = true);
+    cb::EngineMetadataResult getMeta(Vbid vbid,
+                                     const DocKeyView key,
+                                     CookieIface* cookie,
+                                     bool retryOnEWouldBlock = true);
 
     /**
      * Use the vbucket setWithMeta function to write a mutation to a replica.

@@ -282,17 +282,10 @@ TEST_F(WarmupTest, MB_27162) {
 
     resetEngineAndWarmup();
 
-    ItemMetaData itemMeta;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
-    auto doGetMetaData = [&]() {
-        return store->getMetaData(
-                key, vbid, cookie, itemMeta, deleted, datatype);
-    };
-    auto engineResult = doGetMetaData();
+    const auto metadata = store->getMetaData(key, vbid, cookie);
 
-    ASSERT_EQ(cb::engine_errc::success, engineResult);
-    EXPECT_EQ(3, itemMeta.revSeqno);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    EXPECT_EQ(3, metadata->seqno);
 }
 
 TEST_F(WarmupTest, OperationsInterlockedWithWarmup) {
@@ -3512,23 +3505,12 @@ TEST_F(WarmupTest, DoNotWarmupIntoNewVbucket) {
     EXPECT_EQ(2, epStats.warmedUpKeys);
 
     // Before fixing MB-62000, one of these keys was readable!
-    uint32_t deleted = 0;
-    uint8_t dtype = 0;
-    ItemMetaData meta;
     EXPECT_EQ(cb::engine_errc::no_such_key,
-              store->getMetaData(makeStoredDocKey("key1"),
-                                 vbid,
-                                 cookie,
-                                 meta,
-                                 deleted,
-                                 dtype));
+              getMetaStatus(store->getMetaData(
+                      makeStoredDocKey("key1"), vbid, cookie)));
     EXPECT_EQ(cb::engine_errc::no_such_key,
-              store->getMetaData(makeStoredDocKey("key2"),
-                                 vbid,
-                                 cookie,
-                                 meta,
-                                 deleted,
-                                 dtype));
+              getMetaStatus(store->getMetaData(
+                      makeStoredDocKey("key2"), vbid, cookie)));
 }
 
 TEST_F(WarmupTest, ChangeConfig) {

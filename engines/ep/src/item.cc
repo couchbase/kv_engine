@@ -684,21 +684,6 @@ std::string_view Item::getValueViewWithoutXattrs() const {
     return value;
 }
 
-item_info to_item_info(const ItemMetaData& itemMeta,
-                       uint8_t datatype,
-                       uint32_t deleted) {
-    item_info info;
-    info.cas = itemMeta.cas;
-    info.datatype = datatype;
-    info.exptime = itemMeta.exptime;
-    info.flags = itemMeta.flags;
-    info.seqno = itemMeta.revSeqno;
-    info.document_state =
-            deleted ? DocumentState::Deleted : DocumentState::Alive;
-
-    return info;
-}
-
 bool OrderItemsForDeDuplication::operator()(const queued_item& i1,
                                             const queued_item& i2) {
     // First compare keys - if they differ then that's sufficient to

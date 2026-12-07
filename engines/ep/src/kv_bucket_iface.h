@@ -204,16 +204,14 @@ public:
      * @param key the key to get the meta data for
      * @param vbucket the vbucket from which to retrieve the key
      * @param cookie the connection cookie
-     * @param[out] metadata where to store the meta informaion
-     * @param[out] deleted specifies whether or not the key is deleted
-     * @param[out] datatype specifies the datatype of the item
+     * @return the item's meta data (cas, flags, exptime, datatype,
+     *         document_state and the revision seqno in item_info::seqno), or
+     *         the error if it could not be retrieved. would_block is
+     *         returned as an error.
      */
-    virtual cb::engine_errc getMetaData(const DocKeyView& key,
-                                        Vbid vbucket,
-                                        CookieIface* cookie,
-                                        ItemMetaData& metadata,
-                                        uint32_t& deleted,
-                                        uint8_t& datatype) = 0;
+    virtual cb::EngineMetadataResult getMetaData(const DocKeyView& key,
+                                                 Vbid vbucket,
+                                                 CookieIface* cookie) = 0;
 
     /**
      * Set an item in the store.

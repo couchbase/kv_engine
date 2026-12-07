@@ -1614,25 +1614,14 @@ TEST_P(DelWithMetaTest, setting_deleteTime) {
     EXPECT_EQ(FlushResult(MoreAvailable::No, 1),
               getEPBucket().flushVBucket(vbid));
 
-    ItemMetaData metadata;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
     EXPECT_EQ(cb::engine_errc::would_block,
-              store->getMetaData({"mykey", DocKeyEncodesCollectionId::No},
-                                 vbid,
-                                 cookie,
-                                 metadata,
-                                 deleted,
-                                 datatype));
+              getMetaStatus(store->getMetaData(
+                      {"mykey", DocKeyEncodesCollectionId::No}, vbid, cookie)));
     runBGFetcherTask();
-    EXPECT_EQ(cb::engine_errc::success,
-              store->getMetaData({"mykey", DocKeyEncodesCollectionId::No},
-                                 vbid,
-                                 cookie,
-                                 metadata,
-                                 deleted,
-                                 datatype));
-    EXPECT_EQ(itemMeta.exptime, metadata.exptime);
+    const auto metadata = store->getMetaData(
+            {"mykey", DocKeyEncodesCollectionId::No}, vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    EXPECT_EQ(itemMeta.exptime, metadata->exptime);
 }
 
 // Perform a DeleteWithMeta with a deleteTime of 0 and verify that a time is
@@ -1678,25 +1667,14 @@ TEST_P(DelWithMetaTest, setting_zero_deleteTime) {
     EXPECT_EQ(FlushResult(MoreAvailable::No, 1),
               getEPBucket().flushVBucket(vbid));
 
-    ItemMetaData metadata;
-    uint32_t deleted = 0;
-    uint8_t datatype = 0;
     EXPECT_EQ(cb::engine_errc::would_block,
-              store->getMetaData({"mykey", DocKeyEncodesCollectionId::No},
-                                 vbid,
-                                 cookie,
-                                 metadata,
-                                 deleted,
-                                 datatype));
+              getMetaStatus(store->getMetaData(
+                      {"mykey", DocKeyEncodesCollectionId::No}, vbid, cookie)));
     runBGFetcherTask();
-    EXPECT_EQ(cb::engine_errc::success,
-              store->getMetaData({"mykey", DocKeyEncodesCollectionId::No},
-                                 vbid,
-                                 cookie,
-                                 metadata,
-                                 deleted,
-                                 datatype));
-    EXPECT_NE(0, metadata.exptime);
+    const auto metadata = store->getMetaData(
+            {"mykey", DocKeyEncodesCollectionId::No}, vbid, cookie);
+    ASSERT_EQ(cb::engine_errc::success, getMetaStatus(metadata));
+    EXPECT_NE(0, metadata->exptime);
 }
 
 TEST_P(DelWithMetaTest, MB_31141) {

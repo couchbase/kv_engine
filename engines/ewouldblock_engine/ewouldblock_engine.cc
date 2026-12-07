@@ -144,9 +144,9 @@ public:
                            const DocKeyView& key,
                            Vbid vbucket,
                            uint64_t cas) override;
-    cb::EngineErrorMetadataPair get_meta(CookieIface& cookie,
-                                         const DocKeyView& key,
-                                         Vbid vbucket) override;
+    cb::EngineMetadataResult get_meta(CookieIface& cookie,
+                                      const DocKeyView& key,
+                                      Vbid vbucket) override;
     cb::engine_errc evict_key(CookieIface& cookie,
                               const DocKeyView& key,
                               Vbid vbucket) override;
@@ -1113,12 +1113,12 @@ cb::engine_errc EWB_Engine::unlock(CookieIface& cookie,
     return real_engine->unlock(cookie, key, vbucket, cas);
 }
 
-cb::EngineErrorMetadataPair EWB_Engine::get_meta(CookieIface& cookie,
-                                                 const DocKeyView& key,
-                                                 Vbid vbucket) {
+cb::EngineMetadataResult EWB_Engine::get_meta(CookieIface& cookie,
+                                              const DocKeyView& key,
+                                              Vbid vbucket) {
     cb::engine_errc err = cb::engine_errc::success;
     if (should_inject_error(Cmd::GET_META, &cookie, err)) {
-        return std::make_pair(err, item_info());
+        return std::unexpected(err);
     }
     return real_engine->get_meta(cookie, key, vbucket);
 }

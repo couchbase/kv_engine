@@ -55,17 +55,16 @@ bool bucket_get_item_info(Connection& c,
     return ret;
 }
 
-cb::EngineErrorMetadataPair bucket_get_meta(Cookie& cookie,
-                                            const DocKeyView& key,
-                                            Vbid vbucket) {
+cb::EngineMetadataResult bucket_get_meta(Cookie& cookie,
+                                         const DocKeyView& key,
+                                         Vbid vbucket) {
     auto& c = cookie.getConnection();
     auto ret = c.getBucketEngine().get_meta(cookie, key, vbucket);
-    if (ret.first == cb::engine_errc::success) {
+    if (ret) {
         // For some reason nbytes and the key is not populated in
         // the item_info. For now just add the size of the key
         cookie.addDocumentReadBytes(key.size());
-    }
-    if (ret.first == cb::engine_errc::disconnect) {
+    } else if (ret.error() == cb::engine_errc::disconnect) {
         LOG_WARNING_CTX("bucket_get_meta return cb::engine_errc::disconnect",
                         {"conn_id", c.getId()},
                         {"description", c.getDescription()});

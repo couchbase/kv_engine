@@ -28,17 +28,19 @@ GetMetaCommandContext::GetMetaCommandContext(Cookie& cookie)
 }
 
 cb::engine_errc GetMetaCommandContext::getItemMeta() {
-    auto errorMetaPair =
+    const auto result =
             bucket_get_meta(cookie, cookie.getRequestKey(), vbucket);
-    if (errorMetaPair.first == cb::engine_errc::success) {
-        info = errorMetaPair.second;
+    if (result) {
+        info = *result;
         state = State::SendResponse;
-    } else if (errorMetaPair.first == cb::engine_errc::no_such_key) {
+        return cb::engine_errc::success;
+    }
+    if (result.error() == cb::engine_errc::no_such_key) {
         state = State::NoSuchItem;
-        errorMetaPair.first = cb::engine_errc::success;
+        return cb::engine_errc::success;
     }
 
-    return errorMetaPair.first;
+    return result.error();
 }
 
 cb::engine_errc GetMetaCommandContext::sendResponse() {

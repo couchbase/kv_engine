@@ -158,10 +158,10 @@ public:
         return cb::makeEngineErrorItemPair(cb::engine_errc::failed);
     }
 
-    cb::EngineErrorMetadataPair get_meta(CookieIface&,
-                                         const DocKeyView&,
-                                         Vbid) override {
-        return {cb::engine_errc::failed, {}};
+    cb::EngineMetadataResult get_meta(CookieIface&,
+                                      const DocKeyView&,
+                                      Vbid) override {
+        return std::unexpected(cb::engine_errc::failed);
     }
 
     cb::EngineErrorItemPair get_locked(CookieIface&,

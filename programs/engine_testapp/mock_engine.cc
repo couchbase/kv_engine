@@ -234,14 +234,27 @@ cb::EngineErrorItemPair MockEngine::get_locked(
     return do_blocking_engine_call<cb::unique_item_ptr>(cookie, engine_fn);
 }
 
-cb::EngineErrorMetadataPair MockEngine::get_meta(CookieIface& cookie,
-                                                 const DocKeyView& key,
-                                                 Vbid vbucket) {
+cb::EngineMetadataResult MockEngine::get_meta(CookieIface& cookie,
+                                              const DocKeyView& key,
+                                              Vbid vbucket) {
     auto engine_fn = [this, &cookie, k = std::cref(key), vbucket]() {
         return the_engine->get_meta(cookie, k, vbucket);
     };
 
-    return do_blocking_engine_call<item_info>(cookie, engine_fn);
+    auto& c = asMockCookie(cookie);
+    std::unique_lock<std::mutex> lock(c.getMutex());
+
+    auto ret = engine_fn();
+    while (!ret && ret.error() == cb::engine_errc::would_block &&
+           c.isEwouldblock()) {
+        const auto status = mock_waitfor_cookie(&c);
+        if (status != cb::engine_errc::success) {
+            return std::unexpected(status);
+        }
+        ret = engine_fn();
+    }
+
+    return ret;
 }
 
 cb::engine_errc MockEngine::unlock(CookieIface& cookie,

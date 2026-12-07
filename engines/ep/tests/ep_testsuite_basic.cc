@@ -444,8 +444,8 @@ static enum test_result test_getl_set_del_with_meta(EngineIface* h) {
             getl(h, nullptr, key, Vbid(0), 15).first,
             "Expected getl to succeed on key");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, key, errorMetaPair), "Expected to get meta");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, key, metaResult), "Expected to get meta");
 
     //init some random metadata
     ItemMetaData itm_meta(
@@ -453,12 +453,7 @@ static enum test_result test_getl_set_del_with_meta(EngineIface* h) {
 
     //do a set with meta
     checkeq(cb::engine_errc::locked,
-            set_with_meta(h,
-                          key,
-                          newval,
-                          Vbid(0),
-                          &itm_meta,
-                          errorMetaPair.second.cas),
+            set_with_meta(h, key, newval, Vbid(0), &itm_meta, metaResult->cas),
             "Expected item to be locked");
 
     //do a del with meta
@@ -984,11 +979,11 @@ static enum test_result test_touch(EngineIface* h) {
 
     check_key_value(h, "mykey", "somevalue", strlen("somevalue"));
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, "mykey", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "mykey", metaResult), "Get meta failed");
 
-    item_info currMeta = errorMetaPair.second;
+    item_info currMeta = *metaResult;
 
     checkeq(cb::engine_errc::success,
             touch(h, "mykey", Vbid(0), uint32_t(time(nullptr) + 10)),
@@ -997,14 +992,15 @@ static enum test_result test_touch(EngineIface* h) {
             currMeta.cas,
             "touch should have returned an updated CAS");
 
-    check_expression(get_meta(h, "mykey", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "mykey", metaResult), "Get meta failed");
 
-    checkne(errorMetaPair.second.cas, currMeta.cas,
-          "touch should have updated the CAS");
-    checkne(errorMetaPair.second.exptime, currMeta.exptime,
-          "touch should have updated the expiry time");
-    checkeq(errorMetaPair.second.seqno, (currMeta.seqno + 1),
-          "touch should have incremented rev seqno");
+    checkne(metaResult->cas, currMeta.cas, "touch should have updated the CAS");
+    checkne(metaResult->exptime,
+            currMeta.exptime,
+            "touch should have updated the expiry time");
+    checkeq(metaResult->seqno,
+            (currMeta.seqno + 1),
+            "touch should have incremented rev seqno");
 
     // time-travel 9 secs..
     testHarness->time_travel(9);
@@ -1359,11 +1355,11 @@ static enum test_result test_delete_with_value_cas(EngineIface* h) {
             store(h, nullptr, StoreSemantics::Set, "key1", "somevalue"),
             "Failed set");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
+    cb::EngineMetadataResult metaResult;
 
-    check_expression(get_meta(h, "key1", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "key1", metaResult), "Get meta failed");
 
-    uint64_t curr_revseqno = errorMetaPair.second.seqno;
+    uint64_t curr_revseqno = metaResult->seqno;
 
     /* Store a deleted item first with CAS 0 */
     checkeq(cb::engine_errc::success,
@@ -1380,9 +1376,9 @@ static enum test_result test_delete_with_value_cas(EngineIface* h) {
                   DocumentState::Deleted),
             "Failed delete with value");
 
-    check_expression(get_meta(h, "key1", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "key1", metaResult), "Get meta failed");
 
-    checkeq(errorMetaPair.second.seqno,
+    checkeq(metaResult->seqno,
             curr_revseqno + 1,
             "rev seqno should have incremented");
 
@@ -1396,9 +1392,9 @@ static enum test_result test_delete_with_value_cas(EngineIface* h) {
 
     h->release(*i);
 
-    check_expression(get_meta(h, "key2", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "key2", metaResult), "Get meta failed");
 
-    curr_revseqno = errorMetaPair.second.seqno;
+    curr_revseqno = metaResult->seqno;
 
     /* Store a deleted item with the existing CAS value */
     checkeq(cb::engine_errc::success,
@@ -1417,13 +1413,13 @@ static enum test_result test_delete_with_value_cas(EngineIface* h) {
 
     wait_for_flusher_to_settle(h);
 
-    check_expression(get_meta(h, "key2", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "key2", metaResult), "Get meta failed");
 
-    checkeq(errorMetaPair.second.seqno,
+    checkeq(metaResult->seqno,
             curr_revseqno + 1,
             "rev seqno should have incremented");
 
-    curr_revseqno = errorMetaPair.second.seqno;
+    curr_revseqno = metaResult->seqno;
 
     checkeq(cb::engine_errc::success,
             store(h,
@@ -1449,13 +1445,13 @@ static enum test_result test_delete_with_value_cas(EngineIface* h) {
 
     h->release(*i);
 
-    check_expression(get_meta(h, "key2", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "key2", metaResult), "Get meta failed");
 
-    checkeq(errorMetaPair.second.seqno,
+    checkeq(metaResult->seqno,
             curr_revseqno + 1,
             "rev seqno should have incremented");
 
-    curr_revseqno = errorMetaPair.second.seqno;
+    curr_revseqno = metaResult->seqno;
 
     // Attempt to Delete-with-value using incorrect CAS (should fail)
     const uint64_t incorrect_CAS = info.cas + 1;
@@ -1493,9 +1489,9 @@ static enum test_result test_delete_with_value_cas(EngineIface* h) {
     auto ret = get(h, nullptr, "key2", Vbid(0), DocStateFilter::AliveOrDeleted);
     checkeq(cb::engine_errc::success, ret.first, "Failed to get value");
 
-    check_expression(get_meta(h, "key2", errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, "key2", metaResult), "Get meta failed");
 
-    checkeq(errorMetaPair.second.seqno,
+    checkeq(metaResult->seqno,
             curr_revseqno + 1,
             "rev seqno should have incremented");
 
@@ -2072,11 +2068,9 @@ static test_result max_ttl(EngineIface* h) {
                   0 /*exp*/),
             "Failed set.");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, "key-abs", errorMetaPair), "Get meta failed");
-    checkne(uint32_t(0),
-            errorMetaPair.second.exptime,
-            "expiry should not be zero");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, "key-abs", metaResult), "Get meta failed");
+    checkne(uint32_t(0), metaResult->exptime, "expiry should not be zero");
 
     // Force expiry
     testHarness->time_travel(absoluteExpiry + 1);
@@ -2109,10 +2103,8 @@ static test_result max_ttl(EngineIface* h) {
                   0 /*exp*/),
             "Failed set.");
 
-    check_expression(get_meta(h, "key-rel", errorMetaPair), "Get meta failed");
-    checkne(uint32_t(0),
-            errorMetaPair.second.exptime,
-            "expiry should not be zero");
+    check_expression(get_meta(h, "key-rel", metaResult), "Get meta failed");
+    checkne(uint32_t(0), metaResult->exptime, "expiry should not be zero");
 
     // Force expiry
     testHarness->time_travel(relativeExpiry + 1);
@@ -2155,11 +2147,9 @@ static test_result max_ttl_setWithMeta(EngineIface* h) {
             set_with_meta(h, keyAbs, keyAbs, Vbid(0), &itemMeta, 0 /*cas*/),
             "Expected to store item");
 
-    cb::EngineErrorMetadataPair errorMetaPair;
-    check_expression(get_meta(h, keyAbs, errorMetaPair), "Get meta failed");
-    checkne(uint32_t(0),
-            errorMetaPair.second.exptime,
-            "expiry should not be zero");
+    cb::EngineMetadataResult metaResult;
+    check_expression(get_meta(h, keyAbs, metaResult), "Get meta failed");
+    checkne(uint32_t(0), metaResult->exptime, "expiry should not be zero");
 
     // Force expiry
     testHarness->time_travel(absoluteExpiry + 1);
@@ -2183,10 +2173,8 @@ static test_result max_ttl_setWithMeta(EngineIface* h) {
             set_with_meta(h, keyRel, keyRel, Vbid(0), &itemMeta, 0 /*cas*/),
             "Expected to store item");
 
-    check_expression(get_meta(h, keyRel, errorMetaPair), "Get meta failed");
-    checkne(uint32_t(0),
-            errorMetaPair.second.exptime,
-            "expiry should not be zero");
+    check_expression(get_meta(h, keyRel, metaResult), "Get meta failed");
+    checkne(uint32_t(0), metaResult->exptime, "expiry should not be zero");
 
     // Force expiry
     testHarness->time_travel(relativeExpiry + 1);
@@ -2201,7 +2189,7 @@ static test_result max_ttl_setWithMeta(EngineIface* h) {
     // TN: This piece of the test is broken as the set call fails with
     //     KeyEExists.. I haven't looked in details on what we're actually
     //     trying to test.. Disable for now
-    itemMeta.exptime = errorMetaPair.second.exptime + 1000;
+    itemMeta.exptime = metaResult->exptime + 1000;
     checkeq(cb::engine_errc::success,
             set_with_meta(h,
                           keyRel.c_str(),
@@ -2213,9 +2201,9 @@ static test_result max_ttl_setWithMeta(EngineIface* h) {
                           0 /*cas*/),
             "Expected to store item");
 
-    check_expression(get_meta(h, keyRel.c_str(), errorMetaPair), "Get meta failed");
+    check_expression(get_meta(h, keyRel.c_str(), metaResult), "Get meta failed");
     checkne(itemMeta.exptime,
-            errorMetaPair.second.exptime,
+            metaResult->exptime,
             "expiry should have been changed/capped");
 #endif
     return SUCCESS;

@@ -323,12 +323,9 @@ TEST_P(CollectionsParameterizedTest, unknown_collection_errors) {
               store->getKeyStats(
                       item2.getKey(), vbid, *cookie, ks, WantsDeleted::Yes));
 
-    uint32_t deleted = 0;
-    uint8_t dtype = 0;
     ItemMetaData meta;
     EXPECT_EQ(cb::engine_errc::unknown_collection,
-              store->getMetaData(
-                      item2.getKey(), vbid, cookie, meta, deleted, dtype));
+              getMetaStatus(store->getMetaData(item2.getKey(), vbid, cookie)));
 
     cas = 0;
     meta.cas = 1;
