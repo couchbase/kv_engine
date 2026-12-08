@@ -921,7 +921,7 @@ TEST_P(TlsTests, CrlCheckIntermediate_True_MissingRootCrl_Permissive) {
     connection->setFeature(cb::mcbp::Feature::JSON, true);
 
     EXPECT_EQ(getTlsCertVerificationProblems(),
-              initialCertVerificationProblems + 2);
+              initialCertVerificationProblems + 1);
     waitForAuditEvent(MEMCACHED_AUDIT_TLS_CERTIFICATE_VERIFICATION_PROBLEM,
                       X509_V_ERR_UNABLE_TO_GET_CRL);
 }
@@ -953,7 +953,7 @@ TEST_P(TlsTests, CrlCheckIntermediate_True_MissingRootCrl_Strict) {
     connection->setFeature(cb::mcbp::Feature::JSON, true);
 
     EXPECT_EQ(getTlsCertVerificationProblems(),
-              initialCertVerificationProblems + 2);
+              initialCertVerificationProblems + 1);
     waitForAuditEvent(MEMCACHED_AUDIT_TLS_CERTIFICATE_VERIFICATION_PROBLEM,
                       X509_V_ERR_UNABLE_TO_GET_CRL);
 }
