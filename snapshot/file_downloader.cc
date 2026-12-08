@@ -22,6 +22,29 @@
 using namespace spdlog::level;
 
 namespace cb::snapshot {
+/**
+ * Calculate the interval size so that [0, size) is split into at most
+ * max_logs intervals (rounding up so that size / interval < max_logs).
+ */
+static std::size_t calculateLogInterval(std::size_t size,
+                                        std::size_t max_logs) {
+    max_logs = std::max(std::size_t{1}, max_logs);
+    return std::max(std::size_t{1}, (size + max_logs - 1) / max_logs);
+}
+
+DownloadProgressLogLimiter::DownloadProgressLogLimiter(std::size_t size,
+                                                       std::size_t max_logs)
+    : interval(calculateLogInterval(size, max_logs)) {
+}
+
+bool DownloadProgressLogLimiter::shouldLog(std::size_t offset) {
+    if (offset < next_log_offset) {
+        return false;
+    }
+    next_log_offset = (offset / interval + 1) * interval;
+    return true;
+}
+
 FileDownloader::FileDownloader(
         std::unique_ptr<MemcachedConnection> connection,
         std::filesystem::path directory,
@@ -101,6 +124,7 @@ cb::engine_errc FileDownloader::download(const FileInfo& meta) const {
     auto sink = openFile(local);
     nlohmann::json file_meta{{"id", meta.id}};
     const auto file_download_start = std::chrono::steady_clock::now();
+    DownloadProgressLogLimiter log_limiter(size);
     while (offset < size) {
         std::size_t chunk = size - offset;
         // When checksumming, it must not exceed the chunk size
@@ -108,12 +132,16 @@ cb::engine_errc FileDownloader::download(const FileInfo& meta) const {
                 std::min(std::max(std::size_t{0}, checksum_length), chunk);
         file_meta["offset"] = std::to_string(offset);
         file_meta["length"] = std::to_string(chunk);
-        log_callback(info,
-                     "Request fragment",
-                     {{"uuid", uuid},
-                      {"path", meta.path.string()},
-                      {"chunk", file_meta},
-                      {"chunk_checksum_length", chunk_checksum_length}});
+        if (log_limiter.shouldLog(offset)) {
+            log_callback(
+                    info,
+                    "Request fragment",
+                    {{"uuid", uuid},
+                     {"path", meta.path.string()},
+                     {"chunk", file_meta},
+                     {"chunk_checksum_length", chunk_checksum_length},
+                     {"progress", fmt::format("{}%", offset * 100 / size)}});
+        }
         offset += connection->getFileFragment(
                 uuid,
                 meta.id,

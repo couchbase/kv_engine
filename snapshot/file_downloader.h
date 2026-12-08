@@ -25,6 +25,39 @@ namespace cb::snapshot {
 struct FileInfo;
 
 /**
+ * Limits how often progress is logged while downloading a file.
+ *
+ * The file is split into max_logs equally sized intervals and shouldLog()
+ * returns true only the first time an offset within each interval is seen.
+ * This bounds the number of log messages per file to max_logs regardless of
+ * the file size (and the number of fragments needed to download it).
+ */
+class DownloadProgressLogLimiter {
+public:
+    /**
+     * @param size the total size of the file being downloaded
+     * @param max_logs the maximum number of times shouldLog() returns true
+     */
+    explicit DownloadProgressLogLimiter(std::size_t size,
+                                        std::size_t max_logs = 10);
+
+    /**
+     * Check if progress should be logged for the provided offset.
+     *
+     * @param offset the current download offset (must be less than size)
+     * @return true if the offset is in an interval which has not yet been
+     *         logged
+     */
+    bool shouldLog(std::size_t offset);
+
+protected:
+    /// The number of bytes in each logging interval
+    const std::size_t interval;
+    /// The offset at (or beyond) which the next log message is due
+    std::size_t next_log_offset{0};
+};
+
+/**
  * The file downloader class is responsible for downloading files over
  * the MCBP protocol by using GetFileFragment opcode.
  *
