@@ -1173,7 +1173,10 @@ CheckpointManager::ItemsForCursor CheckpointManager::getNextItemsForDcp(
         size_t limit) {
     Expects(&cursor != persistenceCursor);
     return getItemsForCursor(
-            cursor, items, limit, checkpointConfig.getCheckpointMaxSize());
+            cursor,
+            items,
+            std::min(limit, checkpointConfig.getCheckpointMaxItems()),
+            checkpointConfig.getCheckpointMaxSize());
 }
 
 CheckpointManager::ItemsForCursor CheckpointManager::getItemsForCursor(
@@ -1990,12 +1993,13 @@ void CheckpointManager::maybeCreateNewCheckpoint(
     }
 
     // Create the new open checkpoint if the current open checkpoint has reached
-    // its max size (in bytes)
+    // its max size (in bytes) or its max number of items
 
     // Note: The condition ensures that we always allow at least 1 non-meta item
     //  in the open checkpoint, regardless of any setting.
     const auto& openCkpt = getOpenCheckpoint(lh);
-    if (openCkpt.getMemUsage() >= checkpointConfig.getCheckpointMaxSize() &&
+    if ((openCkpt.getMemUsage() >= checkpointConfig.getCheckpointMaxSize() ||
+         openCkpt.getNumItems() >= checkpointConfig.getCheckpointMaxItems()) &&
         openCkpt.hasNonMetaItems()) {
         addNewCheckpoint(lh);
     }

@@ -345,12 +345,15 @@ public:
      *
      * The total size of returned snapshots is limited to at most
      * (2 * checkpoint_max_size_bytes), checkpoint_max_size_bytes on average.
+     * Likewise, the number of returned items is limited to approximately
+     * (2 * min(itemLimit, checkpoint_max_items)) for Memory checkpoints.
      *
      * The func only fetches items for contiguous Checkpoints of the same type.
      *
      * @param cursor
      * @param [out] items container which items will be appended to.
-     * @param itemLimit limit on the number of items to return
+     * @param itemLimit soft limit on the number of items to return, checked
+     *        at checkpoint boundaries
      * @return ItemsForCursor - See struct for details.
      */
     CheckpointManager::ItemsForCursor getNextItemsForDcp(

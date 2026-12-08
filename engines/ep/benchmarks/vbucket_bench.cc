@@ -34,6 +34,7 @@
 #include <memcached/dcp_stream_id.h>
 #include <programs/engine_testapp/mock_server.h>
 #include <algorithm>
+#include <limits>
 #include <random>
 #include <thread>
 
@@ -541,6 +542,8 @@ BENCHMARK_DEFINE_F(CheckpointBench, GetLowestCursor)
     // We want a single checkpoint, but with a large number of items in it.
     const size_t _1B = 1000 * 1000 * 1000;
     engine->getConfiguration().setCheckpointMaxSize(_1B);
+    engine->getConfiguration().setCheckpointMaxItems(
+            std::numeric_limits<size_t>::max());
     const size_t numItems = state.range(0);
     auto& manager = *engine->getKVBucket()->getVBucket(vbid)->checkpointManager;
 
@@ -663,11 +666,14 @@ BENCHMARK_DEFINE_F(CheckpointBench, ExtractItemsToExpel)
     auto& config = engine->getConfiguration();
     const size_t _1B = 1000 * 1000 * 1000;
     config.setCheckpointMaxSize(_1B);
+    config.setCheckpointMaxItems(std::numeric_limits<size_t>::max());
 
     auto& bucket = *engine->getKVBucket();
     auto& manager = *bucket.getVBucket(vbid)->checkpointManager;
     const auto& ckptConfig = manager.getCheckpointConfig();
     ASSERT_EQ(_1B, ckptConfig.getCheckpointMaxSize());
+    ASSERT_EQ(std::numeric_limits<size_t>::max(),
+              ckptConfig.getCheckpointMaxItems());
 
     while (state.KeepRunning()) {
         state.PauseTiming();

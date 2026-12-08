@@ -39,6 +39,12 @@ public:
 
     void setCheckpointMaxSize(size_t value);
 
+    size_t getCheckpointMaxItems() const {
+        return checkpointMaxItems;
+    }
+
+    void setCheckpointMaxItems(size_t value);
+
 protected:
     friend class EventuallyPersistentEngine;
     friend class SynchronousEPEngine;
@@ -59,4 +65,9 @@ private:
      * Maximum size (in bytes) for a single checkpoint.
      */
     std::atomic<size_t> checkpointMaxSize;
+
+    /**
+     * Maximum number of items for a single checkpoint.
+     */
+    std::atomic<size_t> checkpointMaxItems;
 };

@@ -16,6 +16,7 @@ static const std::unordered_set<std::string_view> checkpointParamSet{
         "checkpoint_memory_recovery_upper_mark",
         "checkpoint_memory_recovery_lower_mark",
         "checkpoint_max_size",
+        "checkpoint_max_items",
         "checkpoint_destruction_tasks",
 };
 

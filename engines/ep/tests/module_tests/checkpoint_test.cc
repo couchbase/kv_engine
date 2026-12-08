@@ -1697,6 +1697,100 @@ TEST_F(SingleThreadedCheckpointTest,
     EXPECT_EQ(2, manager.getNumOpenChkItems()); // cs + mut
 }
 
+TEST_F(SingleThreadedCheckpointTest, ItemCountCheckpointCreation) {
+    auto& config = engine->getConfiguration();
+    config.setCheckpointMaxSize(100_MiB);
+    config.setCheckpointMaxItems(10);
+
+    setVBucketState(vbid, vbucket_state_active);
+    auto& manager = *store->getVBuckets().getBucket(vbid)->checkpointManager;
+    const auto& ckptConfig = manager.getCheckpointConfig();
+    ASSERT_EQ(10, ckptConfig.getCheckpointMaxItems());
+
+    ASSERT_EQ(1, manager.getNumCheckpoints());
+    ASSERT_EQ(2, manager.getNumOpenChkItems()); // cs + vbs
+
+    // Fill the open checkpoint up to checkpoint_max_items
+    for (int i = 0; i < 8; ++i) {
+        store_item(vbid, makeStoredDocKey("key" + std::to_string(i)), "value");
+    }
+    EXPECT_EQ(1, manager.getNumCheckpoints());
+    EXPECT_EQ(10, manager.getNumOpenChkItems());
+
+    // The next item must be queued into a new checkpoint
+    store_item(vbid, makeStoredDocKey("key8"), "value");
+    EXPECT_EQ(2, manager.getNumCheckpoints());
+    EXPECT_EQ(2, manager.getNumOpenChkItems()); // cs + mut
+
+    // A change of checkpoint_max_items applies to the open checkpoint
+    config.setCheckpointMaxItems(20);
+    ASSERT_EQ(20, ckptConfig.getCheckpointMaxItems());
+    for (int i = 9; i < 27; ++i) {
+        store_item(vbid, makeStoredDocKey("key" + std::to_string(i)), "value");
+    }
+    EXPECT_EQ(2, manager.getNumCheckpoints());
+    EXPECT_EQ(20, manager.getNumOpenChkItems());
+
+    store_item(vbid, makeStoredDocKey("key27"), "value");
+    EXPECT_EQ(3, manager.getNumCheckpoints());
+    EXPECT_EQ(2, manager.getNumOpenChkItems()); // cs + mut
+}
+
+TEST_F(SingleThreadedCheckpointTest, DcpReadBoundedByCheckpointMaxItems) {
+    auto& config = engine->getConfiguration();
+    config.setCheckpointMaxSize(100_MiB);
+    config.setCheckpointMaxItems(10);
+
+    setVBucketState(vbid, vbucket_state_active);
+    auto& manager = *store->getVBuckets().getBucket(vbid)->checkpointManager;
+    auto cursor =
+            manager.registerCursorBySeqno(
+                           "dcp-cursor", 0, CheckpointCursor::Droppable::Yes)
+                    .takeCursor()
+                    .lock();
+
+    for (int i = 0; i < 50; ++i) {
+        store_item(vbid, makeStoredDocKey("key" + std::to_string(i)), "value");
+    }
+    ASSERT_GT(manager.getNumCheckpoints(), 2);
+
+    // With no item limit from the caller the read still stops at the end of
+    // the first checkpoint: cs + vbs + 8 mutations + ce
+    std::vector<queued_item> items;
+    auto result = manager.getNextItemsForDcp(*cursor, items);
+    EXPECT_TRUE(result.moreAvailable);
+    ASSERT_EQ(1, result.ranges.size());
+    ASSERT_EQ(11, items.size());
+    EXPECT_EQ(queue_op::checkpoint_end, items.back()->getOperation());
+
+    const auto mutationSeqnos = [&items]() {
+        std::vector<int64_t> seqnos;
+        for (const auto& item : items) {
+            if (!item->isCheckPointMetaItem()) {
+                seqnos.push_back(item->getBySeqno());
+            }
+        }
+        return seqnos;
+    };
+    const std::vector<int64_t> firstMutations{1, 2, 3, 4, 5, 6, 7, 8};
+    EXPECT_EQ(firstMutations, mutationSeqnos());
+    const auto firstEnd = result.ranges.front().getEnd();
+    EXPECT_EQ(8, firstEnd);
+
+    // The next read returns the next checkpoint: cs + 9 mutations + ce
+    items.clear();
+    result = manager.getNextItemsForDcp(*cursor, items);
+    EXPECT_TRUE(result.moreAvailable);
+    ASSERT_EQ(1, result.ranges.size());
+    EXPECT_EQ(firstEnd + 1, result.ranges.front().getStart());
+    EXPECT_EQ(17, result.ranges.front().getEnd());
+    ASSERT_EQ(11, items.size());
+    EXPECT_EQ(queue_op::checkpoint_end, items.back()->getOperation());
+    const std::vector<int64_t> secondMutations{
+            9, 10, 11, 12, 13, 14, 15, 16, 17};
+    EXPECT_EQ(secondMutations, mutationSeqnos());
+}
+
 std::shared_ptr<CheckpointCursor>
 SingleThreadedCheckpointTest::testCursorDistance_Register() {
     setVBucketState(vbid, vbucket_state_active);

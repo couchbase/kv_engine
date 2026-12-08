@@ -26,6 +26,8 @@ public:
     void sizeValueChanged(std::string_view key, size_t value) override {
         if (key.compare("max_checkpoints") == 0) {
             config.setMaxCheckpoints(value);
+        } else if (key == "checkpoint_max_items") {
+            config.setCheckpointMaxItems(value);
         }
     }
 
@@ -36,9 +38,12 @@ private:
 CheckpointConfig::CheckpointConfig(Configuration& config)
     : maxCheckpoints(config.getMaxCheckpoints()),
       persistenceEnabled(config.getBucketTypeString() == "persistent"),
-      checkpointMaxSize(config.getCheckpointMaxSize()) {
+      checkpointMaxSize(config.getCheckpointMaxSize()),
+      checkpointMaxItems(config.getCheckpointMaxItems()) {
     // Bind this CheckpointConfig instance to EPConfig dynamic params changes
     config.addValueChangedListener("max_checkpoints",
+                                   std::make_unique<ChangeListener>(*this));
+    config.addValueChangedListener("checkpoint_max_items",
                                    std::make_unique<ChangeListener>(*this));
 }
 
@@ -49,4 +54,9 @@ void CheckpointConfig::setMaxCheckpoints(size_t value) {
 
 void CheckpointConfig::setCheckpointMaxSize(size_t value) {
     checkpointMaxSize = value;
+}
+
+void CheckpointConfig::setCheckpointMaxItems(size_t value) {
+    Expects(value >= 1);
+    checkpointMaxItems = value;
 }

@@ -1264,9 +1264,11 @@ protected:
         SingleThreadedKVBucketTest::SetUp();
         setVBucketStateAndRunPersistTask(Vbid(vbid), vbucket_state_active);
 
-        // set checkpoint max size to large value to avoid checkpoint creation
-        // during the test
+        // set checkpoint max size and items to large values to avoid
+        // checkpoint creation during the test
         engine->getConfiguration().setCheckpointMaxSize(1024 * 1024 * 1024);
+        engine->getConfiguration().setCheckpointMaxItems(
+                std::numeric_limits<size_t>::max());
 
         // Cancel all tasks in the NONIO queue that were scheduled during
         // initialization so we start with an empty future queue and can control
