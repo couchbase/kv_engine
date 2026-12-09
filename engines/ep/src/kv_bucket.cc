@@ -695,6 +695,14 @@ void KVBucket::processExpiredItem(Item& it, time_t startTime, ExpireBy source) {
         return;
     }
 
+    // MB-75810: Only an active vBucket can expire an item (checked again
+    // below under the state lock). Return now so that a non-active vBucket
+    // doesn't read the value from disk and run the pre-expiry hook only for
+    // the result to be discarded.
+    if (vb->getState() != vbucket_state_active) {
+        return;
+    }
+
     // MB-25931: Empty XATTR items need their value before we can call
     // pre_expiry. These occur because the value has been evicted.
     if (cb::mcbp::datatype::is_xattr(it.getDataType()) && it.getNBytes() == 0) {

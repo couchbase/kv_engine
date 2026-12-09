@@ -22,6 +22,7 @@
 
 #include "../mock/mock_dcp_consumer.h"
 #include "../mock/mock_dcp_producer.h"
+#include "../mock/mock_kvstore.h"
 #include "../mock/mock_paging_visitor.h"
 #include "bgfetcher.h"
 #include "checkpoint_manager.h"
@@ -1908,6 +1909,50 @@ TEST_P(EPBucketTest, expiredItemCount) {
 
     EXPECT_EQ(0, store->getVBucket(vbid)->getNumItems());
     EXPECT_EQ(1, store->getVBucket(vbid)->numExpiredItems);
+}
+
+/**
+ * MB-75810: Compaction calls the expiry callback for every vBucket, but only an
+ * active vBucket can expire an item. A non-active vBucket must not read the
+ * value of an expired XATTR item from disk only to discard it.
+ */
+TEST_P(EPBucketTest, CompactionExpiryReadsValueOnlyIfActive) {
+    using namespace ::testing;
+
+    // An expired XATTR item without its value, as compaction passes it to
+    // the expiry callback when the value is not in the (magma) key index.
+    Item item(makeStoredDocKey("key"),
+              0 /*flags*/,
+              1 /*exptime*/,
+              nullptr,
+              0,
+              PROTOCOL_BINARY_DATATYPE_XATTR,
+              0 /*cas*/,
+              1 /*seqno*/,
+              vbid);
+
+    auto& mockKVStore = MockKVStore::replaceRWKVStoreWithMock(*store, 0);
+
+    for (auto state :
+         {vbucket_state_replica, vbucket_state_pending, vbucket_state_dead}) {
+        ASSERT_EQ(cb::engine_errc::success,
+                  store->setVBucketState(vbid, state));
+        EXPECT_CALL(mockKVStore, get(_, vbid, _)).Times(0);
+        store->processExpiredItem(item, 0, ExpireBy::Compactor);
+        Mock::VerifyAndClearExpectations(&mockKVStore);
+    }
+
+    // An active vBucket must still read the value to run the pre-expiry hook.
+    ASSERT_EQ(cb::engine_errc::success,
+              store->setVBucketState(vbid, vbucket_state_active));
+    EXPECT_CALL(mockKVStore, get(DiskDocKey{item}, vbid, _))
+            .WillOnce([](auto&&...) {
+                return GetValue{cb::engine_errc::no_such_key};
+            });
+    store->processExpiredItem(item, 0, ExpireBy::Compactor);
+    Mock::VerifyAndClearExpectations(&mockKVStore);
+
+    MockKVStore::restoreOriginalRWKVStore(*store);
 }
 
 // MB-48577, Replace operations are blocked until traffic has been enabled.

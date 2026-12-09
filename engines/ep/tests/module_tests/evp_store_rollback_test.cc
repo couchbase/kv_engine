@@ -1041,13 +1041,26 @@ TEST_P(RollbackTest, RollbackAndCompaction) {
 
     setVBucketStateAndRunPersistTask(vbid, vbucket_state_replica);
 
-    // Compaction will expire items as it runs. We can hook there to try to
-    // overlap rollback.
+    // Compaction checks isShuttingDown for every item as it runs. We can hook
+    // there to try to overlap rollback. (A replica doesn't process expired
+    // items, so the processExpiredItem hook isn't reached.)
     bool hookCalled = false;
-    setProcessExpiredItemHook([&]() {
-        hookCalled = true;
-        EXPECT_EQ(TaskStatus::Reschedule, store->rollback(vbid, rollbackSeqno));
-    });
+    dynamic_cast<MockEPBucket&>(*store).mockMakeCompactionContext =
+            [this, &hookCalled, rollbackSeqno](
+                    std::shared_ptr<CompactionContext> ctx) {
+                ctx->isShuttingDown = [this,
+                                       &hookCalled,
+                                       rollbackSeqno,
+                                       isShuttingDown = ctx->isShuttingDown]() {
+                    if (!hookCalled) {
+                        hookCalled = true;
+                        EXPECT_EQ(TaskStatus::Reschedule,
+                                  store->rollback(vbid, rollbackSeqno));
+                    }
+                    return isShuttingDown();
+                };
+                return ctx;
+            };
 
     bool compactionRan = runCompaction(vbid, 0, false);
     EXPECT_TRUE(compactionRan);
