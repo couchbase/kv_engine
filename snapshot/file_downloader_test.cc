@@ -51,3 +51,51 @@ TEST(FileDownloaderTest, FailFastIfFileTooBig) {
     auto ret = downloader.download(info);
     EXPECT_EQ(cb::engine_errc::too_big, ret);
 }
+
+/// Count how many times shouldLog() returns true when downloading a file of
+/// the given size using fragments of fragment_size bytes, starting at offset
+static std::size_t countLogs(std::size_t size,
+                             std::size_t fragment_size,
+                             std::size_t offset = 0) {
+    cb::snapshot::DownloadProgressLogLimiter limiter(size);
+    std::size_t logs = 0;
+    for (; offset < size; offset += fragment_size) {
+        if (limiter.shouldLog(offset)) {
+            ++logs;
+        }
+    }
+    return logs;
+}
+
+TEST(DownloadProgressLogLimiterTest, LargeFileLogsAtMostTenTimes) {
+    // 1 GiB file fetched in 1 MiB fragments would otherwise log 1024 times
+    EXPECT_EQ(10, countLogs(1_GiB, 1_MiB));
+    // Sizes which are not a multiple of the interval
+    EXPECT_EQ(10, countLogs(1_GiB + 7, 1_MiB));
+    EXPECT_EQ(10, countLogs(1_GiB - 7, 1_MiB));
+    // Every byte as its own fragment
+    EXPECT_EQ(10, countLogs(1001, 1));
+}
+
+TEST(DownloadProgressLogLimiterTest, FewFragmentsLogEveryFragment) {
+    EXPECT_EQ(1, countLogs(1_MiB, 1_MiB));
+    EXPECT_EQ(1, countLogs(1_MiB, 2_MiB));
+    EXPECT_EQ(3, countLogs(3_MiB, 1_MiB));
+    // Files smaller than the number of intervals
+    EXPECT_EQ(1, countLogs(1, 1));
+    EXPECT_EQ(5, countLogs(5, 1));
+}
+
+TEST(DownloadProgressLogLimiterTest, ResumedDownload) {
+    // Resuming at 95% means only the final interval remains
+    EXPECT_EQ(1, countLogs(1000, 1, 950));
+    // Resuming half way logs the remaining 5 intervals
+    EXPECT_EQ(5, countLogs(1000, 1, 500));
+}
+
+TEST(DownloadProgressLogLimiterTest, ZeroMaxLogsTreatedAsOne) {
+    cb::snapshot::DownloadProgressLogLimiter limiter(100, 0);
+    EXPECT_TRUE(limiter.shouldLog(0));
+    EXPECT_FALSE(limiter.shouldLog(50));
+    EXPECT_FALSE(limiter.shouldLog(99));
+}
