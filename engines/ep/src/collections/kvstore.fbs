@@ -91,11 +91,11 @@ table CommittedManifest {
 // stores 0).
 struct EraseSeqnoEntry {
     seqno:ulong;
-    itemCount:ulong;
+    item_count:ulong;
 }
 
 // A bounded set of EraseSeqnoEntry, ascending by seqno. An entry may stand for
-// earlier merged ones, its itemCount is their sum. The greatest seqno is the
+// earlier merged ones, its item_count is their sum. The greatest seqno is the
 // erase seqno. Removed once compaction erases all of that data.
 table EraseSeqno {
     entries:[EraseSeqnoEntry];

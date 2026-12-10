@@ -1397,7 +1397,7 @@ TEST(CollectionsEraseSeqnoTest, eraseSeqnosDecodeLocalDoc) {
     EXPECT_TRUE(success);
     EXPECT_EQ(
             nlohmann::json::parse(
-                    R"({"entries":[{"seqno":5,"itemCount":0},{"seqno":10,"itemCount":3}]})"),
+                    R"({"entries":[{"seqno":5,"item_count":0},{"seqno":10,"item_count":3}]})"),
             nlohmann::json::parse(json))
             << json;
 }

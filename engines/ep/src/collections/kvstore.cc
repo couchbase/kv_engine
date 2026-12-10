@@ -307,8 +307,8 @@ EraseSeqnos decodeEraseSeqnos(cb::const_byte_buffer data) {
     std::vector<EraseSeqnos::Entry> entries;
     if (root->entries()) {
         for (const auto* entry : *root->entries()) {
-            entries.push_back(
-                    {.seqno = entry->seqno(), .itemCount = entry->itemCount()});
+            entries.push_back({.seqno = entry->seqno(),
+                               .itemCount = entry->item_count()});
         }
     }
     // Correct (rather than reject) an invalid set: add ignores seqno 0, sorts
