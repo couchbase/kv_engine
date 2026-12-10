@@ -314,6 +314,15 @@ struct CompactionContext {
     const CompactionConfig compactConfig;
     BloomFilterCBPtr bloomFilterCallback;
     ExpiredItemsCBPtr expiryCallback;
+
+    /**
+     * Should expired items found by this compaction be passed to
+     * expiryCallback? KVStores check this before building the Item (and
+     * before reading its value), so that a vBucket which cannot expire items
+     * doesn't pay for them. Called for every expired item, so must be cheap.
+     */
+    std::function<bool()> shouldExpireItems = []() { return true; };
+
     struct CompactionStats stats;
     /// pointer as context cannot be constructed until deeper inside storage
     std::unique_ptr<Collections::VB::EraserContext> eraserContext;

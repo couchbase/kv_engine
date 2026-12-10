@@ -666,7 +666,8 @@ std::pair<Status, bool> MagmaKVStore::compactionCore(
         const time_t timeToExpireFrom = cbCtx.ctx->timeToExpireFrom;
 
         if (exptime && exptime < timeToExpireFrom &&
-            !magmakv::isPrepared(keySlice, docMeta)) {
+            !magmakv::isPrepared(keySlice, docMeta) &&
+            cbCtx.ctx->shouldExpireItems()) {
             auto itm =
                     std::make_unique<Item>(makeDiskDocKey(keySlice).getDocKey(),
                                            docMeta.getFlags(),

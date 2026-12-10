@@ -1503,6 +1503,14 @@ std::shared_ptr<CompactionContext> EPBucket::makeCompactionContext(
     ExpiredItemsCBPtr expiry(new ExpiredItemsCallback(*this));
     ctx->expiryCallback = expiry;
 
+    // MB-75810: Only an active vBucket can expire items. Check the state for
+    // each item, as it may change during a (long running) compaction.
+    ctx->shouldExpireItems =
+            [weakVb = std::weak_ptr<VBucket>(ctx->getVBucket())]() {
+                auto vbPtr = weakVb.lock();
+                return vbPtr && vbPtr->getState() == vbucket_state_active;
+            };
+
     // take a raw ref to the context as if the function is being called we know
     // it's not out of scope, so there's no need to add a ref to it.
     ctx->droppedKeyCb = [this, &ctxRef = *ctx](const DiskDocKey& diskKey,

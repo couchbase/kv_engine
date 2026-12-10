@@ -6988,6 +6988,62 @@ TEST_P(STParamPersistentBucketTest, CancelCompactionOnCancelEWBCookies) {
     });
 }
 
+/**
+ * MB-75810: Only an active vBucket can expire items, so compaction of a
+ * non-active vBucket must not make the expiry callback. Building the Item
+ * for it costs a copy (and for couchstore, reading the value of an XATTR
+ * item) for an expiry that the engine discards.
+ */
+TEST_P(STParamPersistentBucketTest, CompactionExpiresItemsOnlyIfActive) {
+    // NexusKVStore makes the expiry callback in every vBucket state, as it
+    // compares the callbacks made by both of its KVStores.
+    if (isNexus()) {
+        GTEST_SKIP();
+    }
+
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+    store_item(vbid, makeStoredDocKey("plain"), "value", 1 /*exptime*/);
+    cb::xattr::Blob xattrs;
+    xattrs.set("_sync", R"({"cas":"0xdeadbeefcafefeed"})");
+    store_item(vbid,
+               makeStoredDocKey("xattr"),
+               std::string{xattrs.finalize()},
+               1 /*exptime*/,
+               {cb::engine_errc::success},
+               PROTOCOL_BINARY_DATATYPE_XATTR);
+    flushVBucketToDiskIfPersistent(vbid, 2);
+
+    class ExpiryCb : public Callback<Item&, const time_t&> {
+    public:
+        explicit ExpiryCb(int& expiries) : expiries(expiries) {
+        }
+
+        void callback(Item&, const time_t&) override {
+            ++expiries;
+        }
+
+        int& expiries;
+    };
+
+    int expiries = 0;
+    dynamic_cast<MockEPBucket*>(store)->mockMakeCompactionContext =
+            [&expiries](std::shared_ptr<CompactionContext> ctx) {
+                ctx->expiryCallback = std::make_shared<ExpiryCb>(expiries);
+                ctx->timeToExpireFrom = 10;
+                return ctx;
+            };
+
+    for (auto state : {vbucket_state_replica, vbucket_state_pending}) {
+        setVBucketStateAndRunPersistTask(vbid, state);
+        ASSERT_TRUE(runCompaction(vbid));
+        EXPECT_EQ(0, expiries) << "state:" << state;
+    }
+
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+    ASSERT_TRUE(runCompaction(vbid));
+    EXPECT_EQ(2, expiries);
+}
+
 TEST_P(STParamPersistentBucketTest,
        PendingCompactionCookieNotifiedOnReleaseBlockedCookies) {
     setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);

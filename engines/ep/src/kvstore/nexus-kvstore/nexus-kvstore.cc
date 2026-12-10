@@ -1261,6 +1261,11 @@ CompactDBStatus NexusKVStore::compactDB(
             std::make_shared<NexusExpiryCB>(primaryCtx->expiryCallback);
     primaryCtx->expiryCallback = primaryExpiryCb;
 
+    // The expiry callbacks of both KVStores are compared, so make them for
+    // every expired item. The vBucket state could change between the two
+    // compactions. The engine ignores expiries for a non-active vBucket.
+    primaryCtx->shouldExpireItems = []() { return true; };
+
     std::unordered_map<DiskDocKey, int64_t> primaryDrops;
     std::unordered_map<DiskDocKey, int64_t> secondaryDrops;
     Collections::KVStore::DroppedCb originalDroppedKeyCb =

@@ -1110,7 +1110,10 @@ static int time_purge_hook(Db& d,
 
         const time_t timeToExpireFrom = ctx.timeToExpireFrom;
 
-        if (exptime && exptime < timeToExpireFrom && metadata->isCommit()) {
+        // Check shouldExpireItems() first, as notify_expired_item() may ask
+        // couchstore to read the value (COUCHSTORE_COMPACT_NEED_BODY).
+        if (exptime && exptime < timeToExpireFrom && metadata->isCommit() &&
+            ctx.shouldExpireItems()) {
             int ret;
             metadata->setDeleteSource(DeleteSource::TTL);
             try {
