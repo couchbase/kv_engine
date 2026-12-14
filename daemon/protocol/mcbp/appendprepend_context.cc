@@ -149,7 +149,11 @@ cb::engine_errc AppendPrependCommandContext::storeItem() {
 
     if (ret == cb::engine_errc::success) {
         cookie.setCas(ncas);
-        if (connection.isSupportsMutationExtras()) {
+        // A quiet command doesn't respond on success. Only the overload of
+        // sendResponse() without extras takes care of that, so it must be
+        // used for a quiet command even if mutation extras were negotiated
+        if (connection.isSupportsMutationExtras() &&
+            !cookie.getRequest().isQuiet()) {
             item_info newItemInfo;
             if (!bucket_get_item_info(connection, *newitem, newItemInfo)) {
                 return cb::engine_errc::failed;

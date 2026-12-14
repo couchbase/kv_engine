@@ -12,6 +12,7 @@
 #include "testapp.h"
 #include "testapp_client_test.h"
 
+#include <folly/ScopeGuard.h>
 #include <gsl/gsl-lite.hpp>
 #include <mcbp/protocol/unsigned_leb128.h>
 #include <memcached/limits.h>
@@ -451,6 +452,42 @@ TEST_P(GetSetTest, TestAdd) {
         // Check that we correctly increment the status counter stat
         EXPECT_EQ(invalCount + 1, getResponseCount(cb::mcbp::Status::Einval));
     }
+}
+
+// A quiet APPEND / PREPEND doesn't send a response when it succeeds, also not
+// when the client negotiated mutation extras (MUTATION_SEQNO)
+TEST_P(GetSetTest, AppendqPrependqDontRespondOnSuccess) {
+    userConnection->setFeature(cb::mcbp::Feature::MUTATION_SEQNO, true);
+    auto restoreFeature = folly::makeGuard([this] {
+        userConnection->setFeature(cb::mcbp::Feature::MUTATION_SEQNO, false);
+    });
+    // Not the fixture's document, which may be compressed
+    Document doc;
+    doc.info.id = document.info.id;
+    doc.info.datatype = cb::mcbp::Datatype::Raw;
+    doc.value = "a";
+    userConnection->mutate(doc, Vbid(0), MutationType::Set);
+
+    for (const auto& [opcode, type] :
+         {std::pair{cb::mcbp::ClientOpcode::Appendq, MutationType::Append},
+          std::pair{cb::mcbp::ClientOpcode::Prependq, MutationType::Prepend}}) {
+        BinprotMutationCommand command;
+        DocumentInfo info;
+        info.id = doc.info.id;
+        command.setDocumentInfo(info);
+        command.addValueBuffer("b");
+        command.setMutationType(type);
+        command.setOp(opcode);
+        userConnection->sendCommand(command);
+    }
+
+    // The next response must be the one for the NOOP
+    userConnection->sendCommand(
+            BinprotGenericCommand{cb::mcbp::ClientOpcode::Noop});
+    BinprotResponse response;
+    userConnection->recvResponse(response);
+    EXPECT_EQ(cb::mcbp::ClientOpcode::Noop, response.getOp());
+    EXPECT_EQ("bab", userConnection->get(doc.info.id, Vbid(0)).value);
 }
 
 TEST_P(GetSetTest, TestReplace) {
