@@ -537,14 +537,18 @@ void SubdocTestappTest::test_subdoc_dict_add_simple(
     delete_object("array");
 
     // n). Check that attempts to add keys to a valid JSON fragment which is
-    // not in a container fail. (We cannot operate on non-dict or array JSON
-    // objects).
-    store_document("dict", "\"string\"", 0 /*flags*/, 0 /*exptime*/, compress);
-    for (const auto& kv : key_vals) {
-        EXPECT_SD_ERR(BinprotSubdocCommand(cmd, "dict", kv.first, kv.second),
-                      cb::mcbp::Status::SubdocDocNotJson);
+    // not in a container (a string or a number) fail with PATH_MISMATCH.
+    // The document is JSON, but not a dictionary.
+    for (const auto* value : {"\"string\"", "123"}) {
+        store_document("dict", value, 0 /*flags*/, 0 /*exptime*/, compress);
+        for (const auto& kv : key_vals) {
+            EXPECT_SD_ERR(
+                    BinprotSubdocCommand(cmd, "dict", kv.first, kv.second),
+                    cb::mcbp::Status::SubdocPathMismatch)
+                    << "document: " << value;
+        }
+        delete_object("dict");
     }
-    delete_object("dict");
 }
 
 TEST_P(SubdocTestappTest, SubdocDictAdd_SimpleRaw) {
