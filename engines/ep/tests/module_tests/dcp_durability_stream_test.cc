@@ -6505,6 +6505,77 @@ INSTANTIATE_TEST_SUITE_P(AllBucketTypes,
                          STParameterizedBucketTest::allConfigValues(),
                          STParameterizedBucketTest::PrintToStringParamName);
 
+/**
+ * MB-76237: A replica which has received only part of a Memory snapshot must
+ * not send a marker whose maxVisibleSeqno is above the marker's end. The
+ * replica here holds marker [1, 2] (visible end 2) but only the Prepare at
+ * seqno 1, so the marker it sends must be clipped to end:1 and must not
+ * advertise the visible seqno 2 that it has not received.
+ */
+TEST_P(DurabilityPassiveStreamTest,
+       MemorySnapshotFromPartialReplicaMaxVisibleBeyondEnd) {
+    auto& vb = *store->getVBucket(vbid);
+    const uint32_t opaque = 1;
+
+    // Marker [1, 2]: seqno 1 is a prepare, seqno 2 (not yet received) a
+    // mutation, so the visible snapshot end is 2.
+    ASSERT_EQ(cb::engine_errc::success,
+              consumer->snapshotMarker(opaque,
+                                       vbid,
+                                       1,
+                                       2,
+                                       DcpSnapshotMarkerFlag::Memory |
+                                               DcpSnapshotMarkerFlag::Checkpoint,
+                                       {} /*HCS*/,
+                                       {} /*HPS*/,
+                                       2 /*maxVisibleSeqno*/,
+                                       {} /*purgeSeqno*/));
+    ASSERT_EQ(cb::engine_errc::success,
+              consumer->prepare(opaque,
+                                makeStoredDocKey("key"),
+                                {},
+                                0,
+                                0,
+                                vbid,
+                                0,
+                                1, // seqno
+                                1,
+                                0,
+                                0,
+                                0,
+                                DocumentState::Alive,
+                                cb::durability::Level::Majority));
+    ASSERT_EQ(1, vb.getHighSeqno());
+
+    // A SyncReplication stream from the replica
+    auto producer = std::make_shared<MockDcpProducer>(*engine,
+                                                      cookie,
+                                                      "replica_producer",
+                                                      cb::mcbp::DcpOpenFlag::None,
+                                                      false);
+    producer->createCheckpointProcessorTask();
+    producer->setSyncReplication(SyncReplication::SyncReplication);
+    auto activeStream = std::make_shared<MockActiveStream>(
+            engine.get(), producer, cb::mcbp::DcpAddStreamFlag::None, 0, vb);
+    activeStream->setActive();
+    ASSERT_TRUE(activeStream->isInMemory());
+
+    activeStream->nextCheckpointItemTask();
+    auto resp = activeStream->next(*producer);
+    ASSERT_TRUE(resp);
+    ASSERT_EQ(DcpResponse::Event::SnapshotMarker, resp->getEvent());
+    const auto& marker = dynamic_cast<SnapshotMarker&>(*resp);
+    ASSERT_TRUE(marker.getMaxVisibleSeqno());
+    EXPECT_LE(*marker.getMaxVisibleSeqno(), marker.getEndSeqno())
+            << "marker start:" << marker.getStartSeqno()
+            << " end:" << marker.getEndSeqno()
+            << " maxVisibleSeqno:" << *marker.getMaxVisibleSeqno();
+    // The replica has received no visible item, so the marker must not
+    // advertise one.
+    EXPECT_EQ(1, marker.getEndSeqno());
+    EXPECT_EQ(0, *marker.getMaxVisibleSeqno());
+}
+
 INSTANTIATE_TEST_SUITE_P(AllBucketTypes,
                          DurabilityPassiveStreamTest,
                          STParameterizedBucketTest::allConfigValues(),

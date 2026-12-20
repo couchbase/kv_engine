@@ -1197,11 +1197,26 @@ CheckpointManager::ItemsForCursor CheckpointManager::getItemsForCursor(
     // Fetch whole checkpoints; as long as we don't exceed the approx item
     // limit.
     const auto& checkpoint = **cursor.getCheckpoint();
+
+    // MB-76237: The checkpoint's visibleSnapEnd seeds the visible seqno that
+    // ActiveStream sends as the marker's maxVisibleSeqno when the items
+    // returned here contain no visible item. On a replica that value comes
+    // from the marker the vBucket received, so it can be above the items
+    // actually received: a partially received snapshot whose received part
+    // ends on a Prepare would then produce a marker with
+    // maxVisibleSeqno > snapEnd, which the consumer rejects (see
+    // PassiveStream::processMarker). Cap it at the highest visible seqno the
+    // vBucket really has. On an active this is a no-op, as queueDirty() keeps
+    // the open checkpoint's visibleSnapEnd equal to maxVisibleSeqno.
+    const auto visibleSeqno =
+            std::min(checkpoint.getVisibleSnapshotEndSeqno(),
+                     static_cast<uint64_t>(maxVisibleSeqno));
+
     ItemsForCursor result(checkpoint.getCheckpointType(),
                           checkpoint.getMaxDeletedRevSeqno(),
                           checkpoint.getHighPreparedSeqno(),
                           checkpoint.getHighCompletedSeqno(),
-                          checkpoint.getVisibleSnapshotEndSeqno(),
+                          visibleSeqno,
                           checkpoint.getHistorical(),
                           checkpoint.getPurgeSeqno());
 
