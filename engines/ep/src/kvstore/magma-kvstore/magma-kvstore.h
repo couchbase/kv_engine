@@ -603,6 +603,9 @@ public:
 
     void setMagmaEnableBlockCache(bool enable);
 
+    void setMagmaExpiryPurgerInterval(std::chrono::seconds value);
+    void setMagmaExpiryPurgerMaxActive(size_t value);
+
     void setMagmaSeqTreeDataBlockSize(size_t value);
 
     void setMagmaMinValueBlockSizeThreshold(size_t value);

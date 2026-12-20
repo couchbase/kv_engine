@@ -70,6 +70,10 @@ public:
         } else if (key == "magma_fusion_orphan_logs_janitor_interval") {
             config.setFusionOrphanLogsJanitorInterval(
                     std::chrono::seconds(value));
+        } else if (key == "magma_expiry_purger_interval") {
+            config.setMagmaExpiryPurgerInterval(std::chrono::seconds(value));
+        } else if (key == "magma_expiry_purger_max_active") {
+            config.setMagmaExpiryPurgerMaxActive(value);
         }
     }
 
@@ -150,6 +154,7 @@ MagmaKVStoreConfig::MagmaKVStoreConfig(Configuration& config,
     magmaExpiryFragThreshold = config.getMagmaExpiryFragThreshold();
     magmaExpiryPurgerInterval =
             std::chrono::seconds(config.getMagmaExpiryPurgerInterval());
+    magmaExpiryPurgerMaxActive = config.getMagmaExpiryPurgerMaxActive();
     magmaEnableBlockCache = config.isMagmaEnableBlockCache();
     magmaFragmentationPercentage = config.getMagmaFragmentationPercentage();
     magmaMaxRecoveryBytes = config.getMagmaMaxRecoveryBytes();
@@ -370,6 +375,13 @@ MagmaKVStoreConfig::MagmaKVStoreConfig(Configuration& config,
     config.addValueChangedListener(
             "magma_fusion_orphan_logs_janitor_interval",
             std::make_unique<ConfigChangeListener>(*this));
+
+    config.addValueChangedListener(
+            "magma_expiry_purger_interval",
+            std::make_unique<ConfigChangeListener>(*this));
+    config.addValueChangedListener(
+            "magma_expiry_purger_max_active",
+            std::make_unique<ConfigChangeListener>(*this));
 }
 
 void MagmaKVStoreConfig::setStore(MagmaKVStore* store) {
@@ -441,6 +453,19 @@ void MagmaKVStoreConfig::setFusionMaxUploadInterval(
                                            0.25 * getMetadataPurgeAge())));
     fusionMaxUploadInterval.store(interval);
     store->setMagmaFusionMaxUploadInterval(interval);
+}
+
+void MagmaKVStoreConfig::setMagmaExpiryPurgerInterval(
+        std::chrono::seconds value) {
+    Expects(store);
+    magmaExpiryPurgerInterval.store(value);
+    store->setMagmaExpiryPurgerInterval(value);
+}
+
+void MagmaKVStoreConfig::setMagmaExpiryPurgerMaxActive(size_t value) {
+    Expects(store);
+    magmaExpiryPurgerMaxActive.store(value);
+    store->setMagmaExpiryPurgerMaxActive(value);
 }
 
 void MagmaKVStoreConfig::setMagmaFragmentationPercentage(size_t value) {

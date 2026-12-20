@@ -533,6 +533,72 @@ TEST_P(STParamMagmaBucketTest, MagmaCollectionHighSeqnoRefreshInterval) {
     EXPECT_EQ(30, config.getMagmaCollectionHighSeqnoRefreshInterval().count());
 }
 
+TEST_P(STParamMagmaBucketTest, MagmaExpiryPurgerInterval) {
+    auto& config = dynamic_cast<const MagmaKVStoreConfig&>(
+            store->getRWUnderlying(vbid)->getConfig());
+
+    // Precondition: the value we set below must differ from the current one,
+    // else the post-set check could pass without the set taking effect.
+    ASSERT_NE(600, config.getMagmaExpiryPurgerInterval().count());
+
+    std::string msg;
+    ASSERT_EQ(
+            cb::engine_errc::success,
+            engine->setFlushParam("magma_expiry_purger_interval", "600", msg));
+
+    EXPECT_EQ(600, config.getMagmaExpiryPurgerInterval().count());
+}
+
+TEST_P(STParamMagmaBucketTest, MagmaExpiryPurgerIntervalOutOfRange) {
+    auto& config = dynamic_cast<const MagmaKVStoreConfig&>(
+            store->getRWUnderlying(vbid)->getConfig());
+    const auto initial = config.getMagmaExpiryPurgerInterval();
+
+    // Magma silently ignores a value outside [1min, 24h], so the config must
+    // reject it rather than report success for a change which never happens.
+    std::string msg;
+    EXPECT_EQ(cb::engine_errc::invalid_arguments,
+              engine->setFlushParam("magma_expiry_purger_interval", "59", msg));
+    EXPECT_EQ(cb::engine_errc::invalid_arguments,
+              engine->setFlushParam(
+                      "magma_expiry_purger_interval", "86401", msg));
+
+    EXPECT_EQ(initial, config.getMagmaExpiryPurgerInterval());
+}
+
+TEST_P(STParamMagmaBucketTest, MagmaExpiryPurgerMaxActive) {
+    auto& config = dynamic_cast<const MagmaKVStoreConfig&>(
+            store->getRWUnderlying(vbid)->getConfig());
+
+    ASSERT_NE(4, config.getMagmaExpiryPurgerMaxActive());
+
+    std::string msg;
+    ASSERT_EQ(
+            cb::engine_errc::success,
+            engine->setFlushParam("magma_expiry_purger_max_active", "4", msg));
+
+    EXPECT_EQ(4, config.getMagmaExpiryPurgerMaxActive());
+
+    // 0 is in range - it turns expiry purging off.
+    ASSERT_EQ(
+            cb::engine_errc::success,
+            engine->setFlushParam("magma_expiry_purger_max_active", "0", msg));
+    EXPECT_EQ(0, config.getMagmaExpiryPurgerMaxActive());
+}
+
+TEST_P(STParamMagmaBucketTest, MagmaExpiryPurgerMaxActiveOutOfRange) {
+    auto& config = dynamic_cast<const MagmaKVStoreConfig&>(
+            store->getRWUnderlying(vbid)->getConfig());
+    const auto initial = config.getMagmaExpiryPurgerMaxActive();
+
+    std::string msg;
+    EXPECT_EQ(
+            cb::engine_errc::invalid_arguments,
+            engine->setFlushParam("magma_expiry_purger_max_active", "17", msg));
+
+    EXPECT_EQ(initial, config.getMagmaExpiryPurgerMaxActive());
+}
+
 TEST_P(STParamMagmaBucketTest, MagmaSeqTreeDataBlocksSize) {
     std::string msg;
     ASSERT_EQ(cb::engine_errc::success,

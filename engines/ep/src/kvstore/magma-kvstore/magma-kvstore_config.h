@@ -124,6 +124,14 @@ public:
     std::chrono::seconds getMagmaExpiryPurgerInterval() const {
         return magmaExpiryPurgerInterval;
     }
+
+    void setMagmaExpiryPurgerInterval(std::chrono::seconds value);
+
+    size_t getMagmaExpiryPurgerMaxActive() const {
+        return magmaExpiryPurgerMaxActive;
+    }
+
+    void setMagmaExpiryPurgerMaxActive(size_t value);
     bool getMagmaEnableBlockCache() const {
         return magmaEnableBlockCache.load();
     }
@@ -415,7 +423,11 @@ private:
     float magmaExpiryFragThreshold;
 
     // Intervals at which magma expiry purger is executed
-    std::chrono::seconds magmaExpiryPurgerInterval;
+    std::atomic<std::chrono::seconds> magmaExpiryPurgerInterval;
+
+    // The maximum number of kvstores magma may run an expiry purger on
+    // concurrently. 0 disables expiry purging.
+    std::atomic<size_t> magmaExpiryPurgerMaxActive;
 
     // Max checkpoints that can be rolled back to
     size_t magmaMaxCheckpoints;

@@ -752,6 +752,8 @@ MagmaKVStore::MagmaKVStore(MagmaKVStoreConfig& configuration,
             configuration.getMagmaExpiryFragThreshold();
     configuration.magmaCfg.KVStorePurgerInterval =
             configuration.getMagmaExpiryPurgerInterval();
+    configuration.magmaCfg.ActivePurgersLimit = gsl::narrow_cast<uint32_t>(
+            configuration.getMagmaExpiryPurgerMaxActive());
     configuration.magmaCfg.GetSeqNum = magmakv::getSeqNum;
     configuration.magmaCfg.GetExpiryTime = [this](const magma::Slice& slice) {
         return getExpiryOrPurgeTime(slice);
@@ -4951,6 +4953,21 @@ void MagmaKVStore::setMagmaMaxNumLevel0Tables(size_t value) {
 
 void MagmaKVStore::setMagmaEnableBlockCache(bool enable) {
     magma->EnableBlockCache(enable);
+}
+
+// Magma silently ignores a value outside its own limits - no change is made,
+// no error returned and nothing logged. Those limits are private to
+// Magma::Impl (see magma/magma/db.h minExpiryPurgerInterval and friends), so
+// they are mirrored by the range validators on magma_expiry_purger_interval
+// and magma_expiry_purger_max_active in configuration.json. Keep the
+// two in step if magma ever changes them.
+void MagmaKVStore::setMagmaExpiryPurgerInterval(std::chrono::seconds value) {
+    magma->SetExpiryPurgerInterval(value);
+}
+
+void MagmaKVStore::setMagmaExpiryPurgerMaxActive(size_t value) {
+    magma->SetExpiryPurgerNumActiveThreadsLimit(
+            gsl::narrow_cast<uint32_t>(value));
 }
 
 void MagmaKVStore::setMagmaSeqTreeDataBlockSize(size_t value) {

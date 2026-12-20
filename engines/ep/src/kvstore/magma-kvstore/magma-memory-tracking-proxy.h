@@ -236,6 +236,8 @@ public:
     void SetMemoryQuota(const size_t quota);
     void SetHistoryRetentionSize(size_t historyBytes);
     void SetHistoryRetentionTime(std::chrono::seconds historySeconds);
+    void SetExpiryPurgerInterval(std::chrono::seconds interval);
+    void SetExpiryPurgerNumActiveThreadsLimit(uint32_t numActiveThreads);
 
     magma::Status Sync(bool flushAll, bool fusion = false);
     magma::Status SyncKVStore(const magma::Magma::KVStoreID kvID,

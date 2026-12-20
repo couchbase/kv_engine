@@ -162,6 +162,8 @@ static const std::unordered_set<std::string_view> flushParamSet{
         "magma_compacteddata_compression_algo",
         "magma_enable_index_block_autotuning",
         "magma_enable_data_block_autotuning",
+        "magma_expiry_purger_interval",
+        "magma_expiry_purger_max_active",
         "monitor_task_interval",
 };
 

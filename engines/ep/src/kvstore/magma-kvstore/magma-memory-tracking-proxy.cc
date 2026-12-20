@@ -515,6 +515,18 @@ void MagmaMemoryTrackingProxy::SetLSMMaxNumLevel0Tables(size_t numTables) {
     magma->SetLSMMaxNumLevel0Tables(numTables);
 }
 
+void MagmaMemoryTrackingProxy::SetExpiryPurgerInterval(
+        std::chrono::seconds interval) {
+    cb::UseArenaMallocSecondaryDomain domainGuard;
+    magma->SetExpiryPurgerInterval(interval);
+}
+
+void MagmaMemoryTrackingProxy::SetExpiryPurgerNumActiveThreadsLimit(
+        uint32_t numActiveThreads) {
+    cb::UseArenaMallocSecondaryDomain domainGuard;
+    magma->SetExpiryPurgerNumActiveThreadsLimit(numActiveThreads);
+}
+
 void MagmaMemoryTrackingProxy::EnableBlockCache(bool enable) {
     cb::UseArenaMallocSecondaryDomain domainGuard;
     magma->EnableBlockCache(enable);

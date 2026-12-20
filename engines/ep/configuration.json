@@ -2085,9 +2085,28 @@
         "magma_expiry_purger_interval": {
             "added": "7.0.0",
             "default": "3600",
-            "dynamic":false,
+            "dynamic": true,
             "descr": "Magma maintains statistics about expired documents to run compaction based on magma_expiry_frag_threshold. This config determines the the expiry purger polling interval in seconds to trigger compaction on eligible sstables",
-            "type": "size_t"
+            "type": "size_t",
+            "validator": {
+                "range": {
+                    "min": 60,
+                    "max": 86400
+                }
+            }
+        },
+        "magma_expiry_purger_max_active": {
+            "added": "ponyo",
+            "default": "1",
+            "dynamic": true,
+            "descr": "The maximum number of kvstores on which magma may run an expiry purger concurrently, per shard (each shard has its own magma instance). Expiry purging is compaction, so this bounds how much of the compaction bandwidth it may take. A value of 0 disables expiry purging.",
+            "type": "size_t",
+            "validator": {
+                "range": {
+                    "min": 0,
+                    "max": 16
+                }
+            }
         },
         "magma_expiry_frag_threshold": {
             "added": "7.0.0",
