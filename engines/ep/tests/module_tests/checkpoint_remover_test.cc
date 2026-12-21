@@ -1444,6 +1444,61 @@ TEST_P(CheckpointRemoverTest, TriggeredByBucketHWM) {
     testGetBytesToFree(bucket, remover, triggeredByHWM);
 }
 
+// MB-76269: With checkpoint memory below the checkpoint lower_mark, running
+// CheckpointMemRecoveryTask must expel (freeing towards the bucket LWM) only
+// if the bucket is Ephemeral, has ephemeral_mem_recovery_enabled and is at or
+// above the bucket HWM. Otherwise it must leave the checkpoints alone, as in
+// 7.6. In particular ephemeral_mem_recovery_enabled requires an Ephemeral
+// bucket, but its getter returns the default (true) on Persistent buckets.
+//
+// Rather than loading data until mem_used crosses the real watermarks (which
+// depends on allocator accounting), the bucket watermarks are set to extremes
+// so that mem_used is certainly between them, or certainly above both.
+TEST_P(CheckpointRemoverTest, ExpelBelowLowerMarkOnlyForEphemeralAboveHWM) {
+    setVBucketStateAndRunPersistTask(vbid, vbucket_state_active);
+
+    auto& config = engine->getConfiguration();
+    auto& stats = engine->getEpStats();
+
+    if (persistent()) {
+        // KVBucketTest disables this by default; set it to the value a real
+        // Persistent bucket reads (the default, true).
+        config.setEphemeralMemRecoveryEnabled(true);
+    }
+    ASSERT_TRUE(config.isChkExpelEnabled());
+
+    // Queue some small items which could be expelled: once persisted for
+    // Persistent, and with no cursors at all for Ephemeral.
+    const int numItems = 5;
+    for (int i = 0; i < numItems; ++i) {
+        store_item(vbid, makeStoredDocKey("key_" + std::to_string(i)), "v");
+    }
+    flushVBucketToDiskIfPersistent(vbid, numItems);
+    // Checkpoint memory is below the lower_mark, so any expelling is only
+    // because the task targets the bucket LWM.
+    ASSERT_EQ(0, store->getRequiredCMMemoryReduction());
+
+    auto remover = std::make_shared<CheckpointMemRecoveryTask>(
+            *engine, engine->getEpStats(), 0);
+
+    // Between LWM and HWM: nothing to do
+    stats.mem_low_wat.store(1);
+    stats.mem_high_wat.store(std::numeric_limits<size_t>::max());
+    ASSERT_GT(stats.getEstimatedTotalMemoryUsed(), stats.mem_low_wat);
+    remover->run();
+    EXPECT_EQ(0, stats.itemsExpelledFromCheckpoints);
+
+    // Above HWM: expel towards the bucket LWM, only if Ephemeral and enabled
+    stats.mem_high_wat.store(2);
+    ASSERT_GE(stats.getEstimatedTotalMemoryUsed(), stats.mem_high_wat);
+    remover->run();
+    if (ephemeral() && config.isEphemeralMemRecoveryEnabled()) {
+        EXPECT_GT(stats.itemsExpelledFromCheckpoints, 0);
+    } else {
+        EXPECT_EQ(0, stats.itemsExpelledFromCheckpoints);
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(
         EphemeralOrPersistent,
         CheckpointRemoverTest,

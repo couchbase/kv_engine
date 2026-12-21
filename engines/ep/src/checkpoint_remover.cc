@@ -219,7 +219,10 @@ bool CheckpointMemRecoveryTask::runInner(bool) {
     ReductionTarget target = ReductionTarget::CheckpointLowerMark;
     // EphemeralMemRecoveryTask can trigger this task when HWM is exceeded.
     // In that case we want to try free until bucket LWM instead of lower_mark.
-    if (engine->getConfiguration().isEphemeralMemRecoveryEnabled() &&
+    // Only for Ephemeral buckets
+    const auto& config = engine->getConfiguration();
+    if (config.getBucketTypeString() == "ephemeral" &&
+        config.isEphemeralMemRecoveryEnabled() &&
         stats.getEstimatedTotalMemoryUsed() >= stats.mem_high_wat) {
         target = ReductionTarget::BucketLWM;
     }
