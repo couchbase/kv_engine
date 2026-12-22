@@ -332,6 +332,55 @@ TEST(Request_GetVBucketUuid, RoundTrip) {
     EXPECT_EQ(uuid, *value);
 }
 
+/**
+ * The frame infos are packed back to back, so the multi-byte values in them
+ * are typically not naturally aligned. Build a packet where the durability
+ * timeout, the vbucket uuid, the DCP stream id and the token auth data id
+ * all live at unaligned offsets and verify that they're decoded correctly.
+ * (Running under UBSan also catches misaligned loads).
+ */
+TEST(Request_ParseFrameExtras, UnalignedValues) {
+    using namespace cb::mcbp::request;
+    const uint64_t uuid = 0xdeadbeefcafef00dULL;
+    std::vector<uint8_t> fe;
+    auto append = [&fe](const std::vector<uint8_t>& frame) {
+        std::ranges::copy(frame, std::back_inserter(fe));
+    };
+    // Barrier is a single byte which pushes the following frames off
+    // their natural alignment: timeout at offset 27, uuid at offset 30,
+    // stream id at offset 39
+    append(BarrierFrameInfo().encode());
+    append(DurabilityFrameInfo(Level::Majority, Timeout(0x1234)).encode());
+    append(VBucketUuidFrameInfo(uuid).encode());
+    append(DcpStreamIdFrameInfo(0xabcd).encode());
+    append(ImpersonateWithTokenAuthIdFrameInfo(0x4321).encode());
+
+    std::vector<uint8_t> packet(1024);
+    RequestBuilder builder({packet.data(), packet.size()});
+    builder.setMagic(Magic::AltClientRequest);
+    builder.setOpcode(ClientOpcode::Get);
+    builder.setFramingExtras({fe.data(), fe.size()});
+    builder.setKey("MyKey");
+    const auto& req = *builder.getFrame();
+
+    auto vbuuid = req.getVBucketUuid();
+    ASSERT_TRUE(vbuuid);
+    EXPECT_EQ(uuid, *vbuuid);
+
+    auto durability = req.getDurabilityRequirements();
+    ASSERT_TRUE(durability);
+    EXPECT_EQ(Level::Majority, durability->getLevel());
+    EXPECT_EQ(0x1234, durability->getTimeout().get());
+
+    auto json = req.to_json(true);
+    const auto& frameid = json["frameid"];
+    EXPECT_TRUE(frameid["barrier"].get<bool>());
+    EXPECT_EQ(0x1234, frameid["durability"]["timeout"].get<uint16_t>());
+    EXPECT_EQ(uuid, frameid["vbucket uuid"].get<uint64_t>());
+    EXPECT_EQ(0xabcd, frameid["dcp stream id"].get<uint16_t>());
+    EXPECT_EQ(0x4321, frameid["euid-token-id"].get<uint16_t>());
+}
+
 TEST(Request_TaggedUserData, MB56291) {
     using cb::mcbp::request::ImpersonateUserFrameInfo;
 

@@ -12,6 +12,7 @@
 #include <memcached/durability_spec.h>
 
 #include <folly/lang/Assume.h>
+#include <folly/lang/Bits.h>
 #include <nlohmann/json.hpp>
 
 #include <string>
@@ -81,8 +82,9 @@ Requirements::Requirements(cb::const_byte_buffer buffer) {
     }
     level = Level(buffer.front());
     if (buffer.size() == 3) {
+        // The timeout follows the level byte and isn't aligned
         timeout = Timeout(
-                ntohs(*reinterpret_cast<const uint16_t*>(buffer.data() + 1)));
+                ntohs(folly::loadUnaligned<uint16_t>(buffer.data() + 1)));
     }
     if (!isValid()) {
         throw std::runtime_error(

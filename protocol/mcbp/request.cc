@@ -8,6 +8,7 @@
  *   software will be governed by the Apache License, Version 2.0, included in
  *   the file licenses/APL2.txt.
  */
+#include <folly/lang/Bits.h>
 #include <mcbp/protocol/json_utilities.h>
 #include <mcbp/protocol/request.h>
 #include <memcached/durability_spec.h>
@@ -197,7 +198,7 @@ std::optional<uint64_t> Request::getVBucketUuid() const {
     parseFrameExtras([&ret](cb::mcbp::request::FrameInfoId id,
                             cb::const_byte_buffer data) -> bool {
         if (id == cb::mcbp::request::FrameInfoId::VBucketUuid) {
-            ret = ntohll(*reinterpret_cast<const uint64_t*>(data.data()));
+            ret = ntohll(folly::loadUnaligned<uint64_t>(data.data()));
             // stop parsing
             return false;
         }
@@ -249,11 +250,11 @@ nlohmann::json Request::to_json(bool validated) const {
                     break;
                 case request::FrameInfoId::DcpStreamId:
                     frameid["dcp stream id"] = ntohs(
-                            *reinterpret_cast<const uint16_t*>(buffer.data()));
+                            folly::loadUnaligned<uint16_t>(buffer.data()));
                     break;
                 case request::FrameInfoId::VBucketUuid:
                     frameid["vbucket uuid"] = ntohll(
-                            *reinterpret_cast<const uint64_t*>(buffer.data()));
+                            folly::loadUnaligned<uint64_t>(buffer.data()));
                     break;
                 case request::FrameInfoId::Impersonate:
                     if (buffer[0] == '^') {
@@ -279,7 +280,7 @@ nlohmann::json Request::to_json(bool validated) const {
                     break;
                 case request::FrameInfoId::ImpersonateWithTokenAuthDataId:
                     frameid["euid-token-id"] = ntohs(
-                            *reinterpret_cast<const uint16_t*>(buffer.data()));
+                            folly::loadUnaligned<uint16_t>(buffer.data()));
                     break;
                 }
 
