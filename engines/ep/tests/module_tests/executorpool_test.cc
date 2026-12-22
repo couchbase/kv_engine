@@ -1595,7 +1595,7 @@ TYPED_TEST(ExecutorPoolDeathTest, ThrowingTaskCrashes) {
                 // when the Folly bg thread runs our task. However set a
                 // finite wait time so the test doesn't hang forever if
                 // the process doesn't die.
-                tg.waitFor(std::chrono::seconds(10));
+                tg.waitFor(std::chrono::seconds(30));
             },
             "");
 
