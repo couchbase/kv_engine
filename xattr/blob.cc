@@ -8,6 +8,7 @@
  *   the file licenses/APL2.txt.
  */
 #include <fmt/format.h>
+#include <folly/lang/Bits.h>
 #include <gsl/gsl-lite.hpp>
 #include <nlohmann/json.hpp>
 #include <platform/compress.h>
@@ -265,8 +266,9 @@ void Blob::write_length(size_t offset, uint32_t value) {
                                 std::to_string(allocator.size() - 1) + "]");
     }
 
-    auto* ptr = reinterpret_cast<uint32_t*>(allocator.data() + offset);
-    *ptr = htonl(value);
+    // The length fields follow variable length data and aren't aligned
+    folly::storeUnaligned<uint32_t>(allocator.data() + offset,
+                                    static_cast<uint32_t>(htonl(value)));
 }
 
 uint32_t Blob::read_length(size_t offset) const {
@@ -277,8 +279,8 @@ uint32_t Blob::read_length(size_t offset) const {
                                 std::to_string(blob.size() - 1) + "]");
     }
 
-    const auto* ptr = reinterpret_cast<const uint32_t*>(blob.data() + offset);
-    return ntohl(*ptr);
+    // The length fields follow variable length data and aren't aligned
+    return ntohl(folly::loadUnaligned<uint32_t>(blob.data() + offset));
 }
 
 size_t Blob::get_xattrs_size(Type type) const {

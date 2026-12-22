@@ -8,6 +8,7 @@
  *   software will be governed by the Apache License, Version 2.0, included in
  *   the file licenses/APL2.txt.
  */
+#include <folly/lang/Bits.h>
 #include <json/syntax_validator.h>
 #include <memcached/limits.h>
 #include <memcached/protocol_binary.h>
@@ -82,8 +83,8 @@ static ValidationData validate1(cb::json::SyntaxValidator& validator,
                 return {};
             }
 
-            const auto kvsize = ntohl(
-                    *reinterpret_cast<const uint32_t*>(blob.data() + offset));
+            const auto kvsize =
+                    ntohl(folly::loadUnaligned<uint32_t>(blob.data() + offset));
             offset += 4;
             if (offset + kvsize > size) {
                 // The kvsize exceeds the blob size
@@ -157,8 +158,7 @@ static void check_len(uint32_t len, size_t size) {
 
 uint32_t get_body_offset(std::string_view payload) {
     Expects(!payload.empty());
-    const auto* lenptr = reinterpret_cast<const uint32_t*>(payload.data());
-    auto len = ntohl(*lenptr);
+    auto len = ntohl(folly::loadUnaligned<uint32_t>(payload.data()));
     check_len(len, payload.size());
     return len + sizeof(uint32_t);
 }
