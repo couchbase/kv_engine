@@ -44,6 +44,7 @@
 #include <daemon/enginemap.h>
 #include <fmt/format.h>
 #include <folly/CancellationToken.h>
+#include <folly/lang/Bits.h>
 #include <gsl/gsl-lite.hpp>
 #include <memcached/collections.h>
 #include <memcached/config_parser.h>
@@ -1308,9 +1309,9 @@ cb::engine_errc EWB_Engine::unknown_command(CookieIface& cookie,
             std::vector<cb::engine_errc> decoded;
             for (unsigned int ii = 0; ii < key.size() / sizeof(cb::engine_errc);
                  ii++) {
-                auto status = *reinterpret_cast<const uint32_t*>(
-                        key.data() + (ii * sizeof(cb::engine_errc)));
-                status = ntohl(status);
+                // The key isn't necessarily aligned
+                const auto status = ntohl(folly::loadUnaligned<uint32_t>(
+                        key.data() + (ii * sizeof(cb::engine_errc))));
                 decoded.emplace_back(cb::engine_errc(status));
             }
             new_mode = std::make_shared<ErrSequence>(decoded);

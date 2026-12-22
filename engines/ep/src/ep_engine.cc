@@ -58,6 +58,7 @@
 #include <executor/executorpool.h>
 #include <folly/CancellationToken.h>
 #include <folly/Portability.h>
+#include <folly/lang/Bits.h>
 #include <hdrhistogram/hdrhistogram.h>
 #include <mcbp/codec/with_meta_options.h>
 #include <memcached/audit_interface.h>
@@ -6928,7 +6929,7 @@ cb::engine_errc EventuallyPersistentEngine::getAllKeys(
     uint32_t count = 1000;
     auto extras = request.getExtdata();
     if (!extras.empty()) {
-        count = ntohl(*reinterpret_cast<const uint32_t*>(extras.data()));
+        count = ntohl(folly::loadUnaligned<uint32_t>(extras.data()));
     }
 
     DocKeyView start_key = makeDocKey(cookie, request.getKey());
@@ -7287,7 +7288,7 @@ cb::engine_errc EventuallyPersistentEngine::getAllVBucketSequenceNumbers(
     // vbuckets in the specified vbucket state, or in the specified vbucket
     // state and for the specified collection ID.
     if (extras.size() >= sizeof(RequestedVBState)) {
-        auto rawState = ntohl(*reinterpret_cast<const uint32_t*>(
+        auto rawState = ntohl(folly::loadUnaligned<uint32_t>(
                 extras.substr(0, sizeof(vbucket_state_t)).data()));
 
         // If the received vbucket_state isn't 0 (i.e. all alive states) then
@@ -7305,7 +7306,7 @@ cb::engine_errc EventuallyPersistentEngine::getAllVBucketSequenceNumbers(
             }
 
             reqCollection = static_cast<CollectionIDType>(
-                    ntohl(*reinterpret_cast<const uint32_t*>(
+                    ntohl(folly::loadUnaligned<uint32_t>(
                             extras.substr(sizeof(RequestedVBState),
                                           sizeof(CollectionIDType))
                                     .data())));
