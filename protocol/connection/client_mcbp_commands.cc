@@ -9,6 +9,7 @@
  */
 #include "client_mcbp_commands.h"
 #include <dek/manager.h>
+#include <folly/lang/Bits.h>
 #include <gsl/gsl-lite.hpp>
 #include <mcbp/codec/frameinfo.h>
 #include <mcbp/codec/mutate_with_meta_payload.h>
@@ -560,7 +561,7 @@ uint32_t BinprotGetResponse::getDocumentFlags() const {
                 "contain flags");
     }
 
-    return ntohl(*reinterpret_cast<const uint32_t*>(extras.data()));
+    return ntohl(folly::loadUnaligned<uint32_t>(extras.data()));
 }
 
 BinprotMutationCommand& BinprotMutationCommand::setMutationType(
@@ -728,9 +729,10 @@ MutationInfo BinprotMutationResponse::getMutationInfo() const {
         mutation_info.vbucketuuid = 0;
         mutation_info.seqno = 0;
     } else if (extras.size() == 16) {
-        auto const* bufs = reinterpret_cast<const uint64_t*>(extras.data());
-        mutation_info.vbucketuuid = ntohll(bufs[0]);
-        mutation_info.seqno = ntohll(bufs[1]);
+        mutation_info.vbucketuuid =
+                ntohll(folly::loadUnaligned<uint64_t>(extras.data()));
+        mutation_info.seqno = ntohll(folly::loadUnaligned<uint64_t>(
+                extras.data() + sizeof(uint64_t)));
     } else {
         throw std::runtime_error(
                 "BinprotMutationResponse::decode: Bad extras length");
@@ -774,12 +776,11 @@ std::vector<cb::mcbp::Feature> BinprotHelloResponse::getFeatures() const {
                     "Uneven body length");
         }
 
-        auto const* end =
-                reinterpret_cast<const uint16_t*>(value.data() + value.size());
-        auto const* cur = reinterpret_cast<const uint16_t*>(value.data());
-
-        for (; cur != end; ++cur) {
-            features.push_back(cb::mcbp::Feature(htons(*cur)));
+        // The value follows the extras and key and isn't necessarily
+        // aligned
+        for (size_t ii = 0; ii < value.size(); ii += sizeof(uint16_t)) {
+            features.push_back(cb::mcbp::Feature(
+                    ntohs(folly::loadUnaligned<uint16_t>(value.data() + ii))));
         }
     }
     return features;
@@ -809,7 +810,7 @@ uint64_t BinprotIncrDecrResponse::getValue() const {
             throw std::invalid_argument(
                     "BinprotIncrDecrResponse::getValue(): value too small");
         }
-        value = htonll(*reinterpret_cast<const uint64_t*>(view.data()));
+        value = htonll(folly::loadUnaligned<uint64_t>(view.data()));
     } else {
         value = 0;
     }
@@ -991,13 +992,12 @@ BinprotSubdocMultiMutationResponse::getResults() const {
         uint8_t index = *bufcur;
         bufcur += 1;
 
-        auto cur_status = cb::mcbp::Status(
-                ntohs(*reinterpret_cast<const uint16_t*>(bufcur)));
+        auto cur_status =
+                cb::mcbp::Status(ntohs(folly::loadUnaligned<uint16_t>(bufcur)));
         bufcur += 2;
 
         if (cur_status == cb::mcbp::Status::Success) {
-            uint32_t cur_len =
-                    ntohl(*reinterpret_cast<const uint32_t*>(bufcur));
+            uint32_t cur_len = ntohl(folly::loadUnaligned<uint32_t>(bufcur));
             bufcur += 4;
             if (cur_len > bufend - bufcur) {
                 throw std::runtime_error(
@@ -1173,10 +1173,10 @@ BinprotSubdocMultiLookupResponse::getResults() const {
     // $ValueLen@6  : Value
 
     while (bufcur < bufend) {
-        uint16_t cur_status = ntohs(*reinterpret_cast<const uint16_t*>(bufcur));
+        uint16_t cur_status = ntohs(folly::loadUnaligned<uint16_t>(bufcur));
         bufcur += 2;
 
-        uint32_t cur_len = ntohl(*reinterpret_cast<const uint32_t*>(bufcur));
+        uint32_t cur_len = ntohl(folly::loadUnaligned<uint32_t>(bufcur));
         bufcur += 4;
 
         results.emplace_back(LookupResult{cb::mcbp::Status(cur_status),
@@ -2012,13 +2012,13 @@ BinprotObserveResponse::getResults() {
         if (ptr + 2 > end) {
             throw std::runtime_error("No vbid present");
         }
-        r.vbid = Vbid{ntohs(*reinterpret_cast<const uint16_t*>(ptr))};
+        r.vbid = Vbid{ntohs(folly::loadUnaligned<uint16_t>(ptr))};
         ptr += 2;
 
         if (ptr + 2 > end) {
             throw std::runtime_error("No keylen present");
         }
-        uint16_t klen = ntohs(*reinterpret_cast<const uint16_t*>(ptr));
+        uint16_t klen = ntohs(folly::loadUnaligned<uint16_t>(ptr));
         ptr += 2;
         if (ptr + klen > end) {
             throw std::runtime_error("no key present");
@@ -2033,7 +2033,7 @@ BinprotObserveResponse::getResults() {
         if (ptr + sizeof(uint64_t) > end) {
             throw std::runtime_error("no cas present");
         }
-        r.cas = ntohll(*reinterpret_cast<const uint64_t*>(ptr));
+        r.cas = ntohll(folly::loadUnaligned<uint64_t>(ptr));
         ptr += sizeof(uint64_t);
         ret.emplace_back(r);
     } while (ptr < end);
@@ -2102,9 +2102,9 @@ BinprotGetAllVbucketSequenceNumbersResponse::getVbucketSeqnos() const {
     Expects(value.size() % (sizeof(uint16_t) + sizeof(uint64_t)) == 0);
 
     while (ptr < end) {
-        Vbid vbid(ntohs(*reinterpret_cast<const uint16_t*>(ptr)));
+        Vbid vbid(ntohs(folly::loadUnaligned<uint16_t>(ptr)));
         ptr += sizeof(uint16_t);
-        uint64_t seqno(ntohll(*reinterpret_cast<const uint64_t*>(ptr)));
+        uint64_t seqno(ntohll(folly::loadUnaligned<uint64_t>(ptr)));
         ptr += sizeof(uint64_t);
         auto [itr, emplaced] = vbMap.try_emplace(vbid, seqno);
         Expects(emplaced);
