@@ -23,6 +23,7 @@
 #include "vbucket_bgfetch_item.h"
 #include "vbucket_state.h"
 #include <utilities/test_manifest.h>
+#include <tuple>
 
 // GTest warns about uninstantiated tests and currently the only variants of
 // Nexus tests are EE only as they require magma. NexusKVStore supports other
@@ -402,7 +403,7 @@ void NexusKVStoreTest::implicitCompactionTestChecks(DiskDocKey key,
 
     // 5) Misc stuff
     kvstore->getItemCount(vbid);
-    kvstore->getCollectionsManifest(vbid);
+    std::ignore = kvstore->getCollectionsManifest(vbid);
 }
 
 TEST_P(NexusKVStoreTest, DropCollectionMidFlush) {
