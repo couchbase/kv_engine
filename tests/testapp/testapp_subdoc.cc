@@ -1990,6 +1990,28 @@ TEST_P(SubdocTestappTest, SubdocExpiry_DocflagUpsertSingle) {
             0, cb::mcbp::request::AdjustTimePayload::TimeType::Uptime);
 }
 
+/**
+ * MB-76563: Checking that the single path mutation does not ignore
+ * the expiry if both user flags and docflags are included in extras.
+ */
+TEST_P(SubdocTestappTest, SubdocExpiry_UserFlagsDocflagUpsertSingle) {
+    const std::string key = "UserFlagsDocFlag";
+    BinprotSubdocCommand upsert(cb::mcbp::ClientOpcode::SubdocDictUpsert,
+                                key,
+                                "foo",
+                                "\"a\"",
+                                PathFlag::None,
+                                cb::mcbp::subdoc::DocFlag::Mkdoc);
+    upsert.setExpiry(60);
+    upsert.setUserFlags(0xdeadcafe);
+    EXPECT_SUBDOC_CMD(upsert, cb::mcbp::Status::Success, "");
+
+    EXPECT_EQ(0xdeadcafe, userConnection->get(key, Vbid{0}).info.flags);
+    EXPECT_NE(0, userConnection->getMeta(key, Vbid{0}).getExpiry());
+
+    delete_object(key);
+}
+
 // Test handling of not-my-vbucket for a SUBDOC_GET
 TEST_P(SubdocTestappTest, SubdocGet_NotMyVbucket) {
     store_document("array", "[0]");

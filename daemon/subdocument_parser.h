@@ -30,7 +30,8 @@ public:
     }
 
     [[nodiscard]] uint32_t getExpiry() const {
-        if (extras.size() == 7 || extras.size() == 8 || extras.size() == 11) {
+        if (extras.size() == 7 || extras.size() == 8 || extras.size() == 11 ||
+            extras.size() == 12) {
             return ntohl(*reinterpret_cast<const uint32_t*>(extras.data() + 3));
         }
         return 0;
