@@ -18,7 +18,7 @@
 #include "vb_visitors.h"
 
 #include <atomic>
-#include <list>
+#include <deque>
 
 class EPStats;
 class Item;
@@ -130,7 +130,7 @@ protected:
     bool isExpiredListEmpty() const;
 
     // getter for expired items
-    const std::list<Item>& getExpiredItems() const {
+    const std::deque<Item>& getExpiredItems() const {
         return expired;
     }
 
@@ -158,7 +158,7 @@ protected:
     EPStats& stats;
 
 private:
-    std::list<Item> expired;
+    std::deque<Item> expired;
     time_t startTime;
     std::shared_ptr<cb::Semaphore> pagerSemaphore;
     const bool isPausingAllowed;
