@@ -36,8 +36,8 @@ parser.add_argument(
     action='append',
     type=str,
     required=True,
-    help=('The change must have the following reviewer or owner to be '
-          'considered')
+    help=('The change must have at least one of the given users as '
+          'reviewer, owner or CC to be considered')
 )
 parser.add_argument(
     '-p', '--project',
@@ -50,8 +50,8 @@ parser.add_argument('--webhook', help='URL to post the output')
 
 # Gerrit instance
 base_url = 'https://review.couchbase.com'
-# Un-reviewed, but passed CV
-query_ready_to_review = ('status:open label:Verified+1 '
+# Un-reviewed, but passed CV (and not work in progress)
+query_ready_to_review = ('status:open -is:wip label:Verified+1 '
                          '-(label:Code-Review-2 or label:Code-Review-1 '
                          'or label:Code-Review+2)')
 
@@ -78,10 +78,11 @@ def get_change_url(change: dict) -> str:
 
 
 def create_reviewer_query(users: list) -> str:
-    """Query changes which have multiple reviewers."""
-    return ' '.join(
-        f'(reviewer:{user} or owner:{user} or cc:{user})'
+    """Query changes involving any of the given users."""
+    q = ' or '.join(
+        f'reviewer:{user} or owner:{user} or cc:{user}'
         for user in users)
+    return f'({q})'
 
 
 def create_project_query(projects: list) -> str:
@@ -94,8 +95,23 @@ def query_changes(*params: list) -> str:
     """Query for changes using a query string"""
     print('Query:', *params)
     q_value = quote_plus(' '.join(params))
-    url = f'{base_url}/changes/?q={q_value}'
+    # DETAILED_LABELS populates 'reviewers', DETAILED_ACCOUNTS adds the
+    # account tags (used to identify service users such as Build Bot)
+    url = (f'{base_url}/changes/?q={q_value}'
+           '&o=DETAILED_LABELS&o=DETAILED_ACCOUNTS')
     return gerrit_request(url)
+
+
+def has_human_reviewer(change: dict) -> bool:
+    """
+    Returns true if someone other than the owner and service users (such as
+    Build Bot) has been added as a reviewer to the change.
+    """
+    owner_id = change['owner']['_account_id']
+    return any(
+        reviewer['_account_id'] != owner_id
+        and 'SERVICE_USER' not in reviewer.get('tags', [])
+        for reviewer in change.get('reviewers', {}).get('REVIEWER', []))
 
 
 def get_account_email(id: str) -> str:
@@ -142,6 +158,9 @@ def find_stale_ready_for_review_changes(
         query_ready_to_review)
 
     for change in changes:
+        if not has_human_reviewer(change):
+            # Nobody has been asked to review it yet
+            continue
         last_update = parse_gerrit_datetime(change['updated'])
         elapsed_time = reference_time - last_update
         elapsed_time -= timedelta(days=count_weekend_days(last_update,
