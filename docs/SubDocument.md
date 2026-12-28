@@ -300,6 +300,13 @@ the entire document. Specifying expiry is optional, and if present,
 should make the *extras length* an additional 4 bytes longer, for
 a total of 7 bytes.
 
+Mutation commands may also supply the *user flags* to set on the
+document. If not specified the document keeps its current user flags
+(or gets 0 if the document is created). The user flags can only be
+specified together with an expiry (use an expiry of 0 to not set an
+expiry), and add an additional 4 bytes to the *extras length*. See
+[Wire Protocol Format](#wire-protocol-format) for the exact layout.
+
 Commands themselves shall return a *status code* indicating
 whether the modification succeeded or not; and if applicable, the value
 contained under the path.
@@ -1004,6 +1011,7 @@ be completed successfully, or none of them are executed.
   - The key of the document to *mutate*
   - CAS value (optional)
   - Expiry (optional)
+  - User flags (optional, requires expiry)
   - For each mutation:
     - Mutation type (the command code). Acceptable codes are any
       combination of:
@@ -1027,17 +1035,17 @@ be completed successfully, or none of them are executed.
   - On Success
     - If MUTATION_SEQNO feature enabled, 16Byte mutation seqno/vBucket
       UUID in the *extras* section .
-  - On failure: A single ResultSpec containing the index and error of the first
-    failed operation.
+  - On failure: A single ResultSpec containing the index and error of
+    the first failed operation.
 
 - Errors:
   - `SUCCESS`if all commands succeeded.
   - Normal error codes if there was an error in accessing the requested
     key (e.g. `ENOENT`, `EEXISTS`, etc).
-  - `SUBDOC_MULTI_PATH_FAILURE` if one or more of the mutations
-    failed. The specific error code will be found in a single ResultSpec.
-  - `STATUS_INVALID_CMD_COMBO` if an invalid combination of
-    commands were specified, including too many paths specified.
+  - `SUBDOC_MULTI_PATH_FAILURE` if one or more of the mutations failed.
+    The specific error code will be found in a single ResultSpec.
+  - `STATUS_INVALID_CMD_COMBO` if an invalid combination of commands
+    were specified, including too many paths specified.
 
 #### Issues
 
@@ -1137,26 +1145,53 @@ end of the payload.
 
 **Header**
 
-| # Bytes @offset | Description                                                  |
-|-----------------|--------------------------------------------------------------|
-| 1 @0            | Memcached magic                                              |
-| 1 @1            | Opcode                                                       |
-| 2 @2            | Length of document ID                                        |
-| 1 @4            | Size of extras, 3 or 7 (extras are 3 or 7 bytes , see below) |
-| 1 @5            | Datatype                                                     |
-| 18 @6           | Rest of memcached frame                                      |
+| # Bytes @offset | Description                                         |
+| --------------- | --------------------------------------------------- |
+| 1 @0            | Memcached magic                                     |
+| 1 @1            | Opcode                                              |
+| 2 @2            | Length of document ID                               |
+| 1 @4            | Size of extras (EXTLEN), 3, 4, 7, 8, 11 or 12 bytes |
+| 1 @5            | Datatype                                            |
+| 18 @6           | Rest of memcached frame                             |
 
 **Body**
 
-| # Bytes @offset                   | Description                                     |
-|-----------------------------------|-------------------------------------------------|
-| 2 @ 24                            | Path length                                     |
-| 1 @ 26                            | Flags                                           |
-| (Optional) 4@27                   | Expiration time (if present, extras is 7 or 8). |
-| (Optional) 1@27                   | Doc flags (if present, extras is 4 or 8)        |
-| [KEYLEN] @ 27                     | The key of the document to find                 |
-| [PATHLEN] @ 27 + KEYLEN           | Sub-document Path                               |
-| [BODYLEN] @ 27 + [KEYLEN+PATHLEN] | Sub-doducment value (if applicable)             |
+| # Bytes @offset                             | Description                        |
+| ------------------------------------------- | ---------------------------------- |
+| EXTLEN @ 24                                 | Extras (see below)                 |
+| [KEYLEN] @ 24 + EXTLEN                      | The key of the document to find    |
+| [PATHLEN] @ 24 + EXTLEN + KEYLEN            | Sub-document Path                  |
+| [VALUELEN] @ 24 + EXTLEN + KEYLEN + PATHLEN | Sub-document value (if applicable) |
+
+**Extras**
+
+The extras always start with the path length and the path flags. They
+may be followed by an expiry, user flags (only together with an expiry)
+and doc flags (always the last byte). All integers are in network byte
+order. Offsets are relative to the start of the extras:
+
+| # Bytes @offset            | Description                          |
+| -------------------------- | ------------------------------------ |
+| 2 @0                       | Path length                          |
+| 1 @2                       | Path flags                           |
+| (Optional) 4 @3            | Expiry (if EXTLEN is 7, 8, 11 or 12) |
+| (Optional) 4 @7            | User flags (if EXTLEN is 11 or 12)   |
+| (Optional) 1 @(EXTLEN - 1) | Doc flags (if EXTLEN is 4, 8 or 12)  |
+
+This gives the following legal extras lengths:
+
+| EXTLEN | Path length / Path flags | Expiry | User flags | Doc flags |
+| ------ | ------------------------ | ------ | ---------- | --------- |
+| 3      | @0 / @2                  |        |            |           |
+| 4      | @0 / @2                  |        |            | @3        |
+| 7      | @0 / @2                  | @3     |            |           |
+| 8      | @0 / @2                  | @3     |            | @7        |
+| 11     | @0 / @2                  | @3     | @7         |           |
+| 12     | @0 / @2                  | @3     | @7         | @11       |
+
+Lookup commands only accept an extras length of 3 or 4 (expiry and user
+flags are only legal for mutations). Any other extras length is rejected
+with `EINVAL`.
 
 ### Single Response
 
@@ -1239,23 +1274,42 @@ individual operations they contain.
 
 **Header**
 
-| # Bytes @offset | Description                                      |
-|-----------------|--------------------------------------------------|
-| 1 @0            | Memcached magic                                  |
-| 1 @1            | `CMD_MULTI_MUTATION` or `CMD_MULTI_LOOKUP`       |
-| 2 @2            | Length of document ID                            |
-| 1 @4            | Length of extras, 0 or 4 depending on expiration |
-| 1 @5            | Datatype                                         |
-| 18 @6           | Rest of memcached frame                          |
+| # Bytes @offset | Description                                   |
+| --------------- | --------------------------------------------- |
+| 1 @0            | Memcached magic                               |
+| 1 @1            | `CMD_MULTI_MUTATION` or `CMD_MULTI_LOOKUP`    |
+| 2 @2            | Length of document ID                         |
+| 1 @4            | Length of extras (EXTLEN), 0, 1, 4, 5, 8 or 9 |
+| 1 @5            | Datatype                                      |
+| 18 @6           | Rest of memcached frame                       |
 
 **Body**
 
-| # Bytes @offset        | Description                                                                    |
-|------------------------|--------------------------------------------------------------------------------|
-| (Optional) 4 @ 24      | Expiry (if extras len is 4 or 5)                                               |
-| (Optional) 1 @ 24      | Doc Flags (If extras len is 1 or 5)                                            |
-| KEYLEN @ 24            | The key of the document to lookup.                                             |
-| <variable> @ 24+KEYLEN | An *Operation Spec*. This is repeated once for each path / command to perform. |
+| # Bytes @offset                   | Description                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| EXTLEN @ 24                       | Extras (see below)                                                             |
+| KEYLEN @ 24 + EXTLEN              | The key of the document to lookup.                                             |
+| <variable> @ 24 + EXTLEN + KEYLEN | An *Operation Spec*. This is repeated once for each path / command to perform. |
+
+**Extras**
+
+All fields in the extras are optional. The user flags may only be
+present together with an expiry, and the doc flags are always the last
+byte. All integers are in network byte order. Offsets are relative to
+the start of the extras:
+
+| EXTLEN | Expiry | User flags | Doc flags |
+| ------ | ------ | ---------- | --------- |
+| 0      |        |            |           |
+| 1      |        |            | @0        |
+| 4      | @0     |            |           |
+| 5      | @0     |            | @4        |
+| 8      | @0     | @4         |           |
+| 9      | @0     | @4         | @8        |
+
+`CMD_MULTI_LOOKUP` only accepts an extras length of 0 or 1 (expiry and
+user flags are only legal for mutations). Any other extras length is
+rejected with `EINVAL`.
 
 **Operation Spec**
 
