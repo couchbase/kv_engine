@@ -27,6 +27,7 @@
 #include "cb3_taskqueue.h"
 #include <platform/cb_arena_malloc.h>
 #include <platform/exceptions.h>
+#include <cstdint>
 #include <memory>
 
 class SingleThreadedExecutorPool : public CB3ExecutorPool {
@@ -297,7 +298,7 @@ private:
                     getTaskName(),
                     minExpectedToBeScheduled,
                     maxExpectedToBeScheduled,
-                    expected - actual));
+                    int64_t(actual) - int64_t(expected)));
         }
     }
 
