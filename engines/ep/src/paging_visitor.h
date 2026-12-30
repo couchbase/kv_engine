@@ -13,6 +13,7 @@
 
 #include "collections/vbucket_manifest_handles.h"
 #include "hash_table.h"
+#include "item.h"
 #include "learning_age_and_mfu_based_eviction.h"
 #include "progress_tracker.h"
 #include "vb_visitors.h"
@@ -21,7 +22,6 @@
 #include <deque>
 
 class EPStats;
-class Item;
 class EventuallyPersistentEngine;
 class KVBucket;
 class StoredValue;
